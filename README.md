@@ -72,6 +72,8 @@ src/session.mjs 管理会话，history.mjs 选择读取方式，journal.mjs 隔�
 | ---------- | ------------------------ | ---- | ----------------------------------------------- |
 | 企微会话桥 | Orca WeCom Bridge        | —    | 本插件，负责将一个企微机器人连接到本机 Orca Bot |
 
-## 社区市场
+## 许可证与社区市场
 
-按 [Orca 收录说明](https://onorca.dev/plugins/add/) 操作。根目录清单使用格式 2，发布者为 tellok。公开之前先审查完整 Git 历史、确定许可证并补齐依赖许可声明。执行 pnpm check 后将生成的 worker.mjs、mcp.mjs 与源码一起提交，从干净检出运行 orca plugin check . 和 orca plugin release-entry . 核对产物。公开独立仓库后添加 GitHub 主题 orca-plugin，并推送与清单一致的 vX.Y.Z 标签。后续版本必须新建标签，不能移动已收录的标签。社区目录自动检查，官方推荐目录由 Orca 团队审核。
+项目采用 [MIT 许可证](LICENSE)。打包的第三方代码遵循各自的[许可声明](THIRD_PARTY_NOTICES.txt)。
+
+仓库使用 GitHub 主题 `orca-plugin`。按照 [Orca 收录说明](https://onorca.dev/plugins/add/)，每次发布前运行 `pnpm check`，核对依赖声明并提交生成的 worker.mjs 和 mcp.mjs。在干净检出中运行 `orca plugin check .` 和 `orca plugin release-entry .`，再推送与清单版本一致的新标签 `vX.Y.Z`。已收录的版本标签不得移动。

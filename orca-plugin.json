@@ -3,6 +3,7 @@
   "publisher": "tellok",
   "id": "wecom-bridge",
   "name": "企微会话桥",
+  "license": "MIT",
   "version": "0.2.0",
   "description": "企业微信与 Orca Bot 的独立会话、即时插入与图片收发",
   "engines": {

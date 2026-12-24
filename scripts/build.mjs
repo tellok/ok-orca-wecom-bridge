@@ -12,4 +12,5 @@ await build({
   banner: { js: "import {createRequire} from 'node:module'; const require=createRequire(import.meta.url);" },
   external: ['bufferutil', 'utf-8-validate'],
 });
-for (const file of ['orca-plugin.json', 'panel.tsx', 'worker.mjs', 'mcp.mjs']) await copyFile(file, 'dist/' + file);
+for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES.txt', 'orca-plugin.json', 'panel.tsx', 'worker.mjs', 'mcp.mjs'])
+  await copyFile(file, 'dist/' + file);
