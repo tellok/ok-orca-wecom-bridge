@@ -1,5 +1,11 @@
 # ok-orca-wecom-bridge
 
+## 0.6.2
+
+### Patch Changes
+
+- bb9e09b: 本维护版沿用 0.6.1 的插件功能和配置，补充验证慢任务在满三秒时仅提醒一次。
+
 ## 0.6.1
 
 ### Patch Changes
