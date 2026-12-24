@@ -1,5 +1,11 @@
 # ok-orca-wecom-bridge
 
+## 0.4.0
+
+### Minor Changes
+
+- c9de70b: 启用插件时保持企微连接，状态栏显示连接状态，面板可配置脱敏日志等级以排查转发和插话问题。
+
 ## 0.3.1
 
 ### Patch Changes

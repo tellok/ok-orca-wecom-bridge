@@ -1,10 +1,9 @@
 {
-  "source": "6baaf611bbe82654612b1479be51c61e0cfe7dd6",
+  "source": "c9de70b00be05c88d59ca0b747ed228b4e9cf23e",
   "name": "ok-orca-wecom-bridge",
-  "oldVersion": "0.3.0",
-  "newVersion": "0.3.1",
+  "oldVersion": "0.3.1",
+  "newVersion": "0.4.0",
   "changesets": [
-    "english-plugin-name",
-    "media-cache"
+    "bridge-diagnostics"
   ]
 }
