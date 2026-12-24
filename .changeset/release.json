@@ -1,12 +1,9 @@
 {
-  "source": "06fd964e80285c923ffaf25267589d08f3866090",
+  "source": "77d5dd82595f97b030161a8f2cf708c1692e7383",
   "name": "ok-orca-wecom-bridge",
-  "oldVersion": "0.5.0",
-  "newVersion": "0.6.0",
+  "oldVersion": "0.6.0",
+  "newVersion": "0.6.1",
   "changesets": [
-    "allow-wecom-video-cdn",
-    "bundle-standalone-mcp",
-    "isolate-unknown-receipts",
-    "use-orca-log-settings"
+    "probe-stale-connections"
   ]
 }
