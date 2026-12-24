@@ -1,5 +1,11 @@
 # ok-orca-wecom-bridge
 
+## 0.6.1
+
+### Patch Changes
+
+- 77d5dd8: 回执超时后自动检查企微连接并在持续无响应时重连，增加脱敏心跳与回执诊断。
+
 ## 0.6.0
 
 ### Minor Changes
