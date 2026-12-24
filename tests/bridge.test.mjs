@@ -165,12 +165,14 @@ test('未给群名时可以补录且重启后仍复用原会话', async () => {
   assert.equal(calls[1][0], calls[0][0]);
 });
 test('慢任务只提醒一次，完成后不再发送处理中', async (t) => {
-  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 100 });
   const { start, calls, sent, rows } = rig(),
     r = start();
   await r.receive(body);
   t.mock.timers.tick(2999);
   assert.equal(sent.length, 0);
+  t.mock.timers.tick(1);
+  assert.equal(sent.length, 1);
   t.mock.timers.tick(1200000);
   assert.equal(sent.length, 1);
   rows.push(
