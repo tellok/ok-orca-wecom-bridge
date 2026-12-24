@@ -7255,6 +7255,9 @@ var require_dist = __commonJS({
   }
 });
 
+// src/mcp.mjs
+import { existsSync, readFileSync } from "node:fs";
+
 // node_modules/.pnpm/zod@4.6.7/node_modules/zod/v3/helpers/util.js
 var util;
 (function(util2) {
@@ -36727,7 +36730,11 @@ async function submit(bot, item) {
 }
 
 // src/mcp.mjs
-var server = new McpServer({ name: "wecom-bridge", version: "0.3.0" });
+var manifest = new URL("./orca-plugin.json", import.meta.url);
+var pkg = JSON.parse(
+  readFileSync(existsSync(manifest) ? manifest : new URL("../orca-plugin.json", import.meta.url), "utf8")
+);
+var server = new McpServer({ name: "wecom-bridge", version: pkg.version });
 for (const [kind, title] of Object.entries({
   text: "\u53D1\u9001\u72EC\u7ACB\u6587\u672C",
   progress: "\u53D1\u9001\u4EFB\u52A1\u8FDB\u5EA6",

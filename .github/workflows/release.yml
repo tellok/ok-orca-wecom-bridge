@@ -1,0 +1,48 @@
+name: Plugin release
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: 原版本 PR 编号
+        required: true
+      merge_sha:
+        description: 原合并提交的完整 SHA
+        required: true
+permissions:
+  contents: read
+jobs:
+  identify:
+    if: github.repository == 'tellok/ok-orca-wecom-bridge' && github.ref == 'refs/heads/main' && !github.event.forced && !github.event.deleted && !github.event.created
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      versions: ${{ steps.find.outputs.versions }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: find
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release.mjs discover
+  release:
+    needs: identify
+    if: needs.identify.outputs.versions != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        version: ${{ fromJSON(needs.identify.outputs.versions) }}
+    uses: ./.github/workflows/deliver.yml
+    permissions:
+      contents: write
+      actions: read
+    with:
+      base: ${{ matrix.version.base }}
+      source: ${{ matrix.version.merge }}
+      tag: ${{ matrix.version.tag }}

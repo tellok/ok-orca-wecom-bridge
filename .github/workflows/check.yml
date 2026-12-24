@@ -1,0 +1,34 @@
+name: Check PR
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    concurrency:
+      group: check-${{ github.event.number }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select trusted version baseline
+        if: github.head_ref == 'release/version-update'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          ORIGIN: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          test "$ORIGIN" = "$GITHUB_REPOSITORY"
+          git checkout --detach "$BASE"
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .node-version
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - if: github.head_ref == 'release/version-update'
+        run: node scripts/version.mjs verify "$GITHUB_SHA"
+      - if: github.head_ref != 'release/version-update'
+        run: pnpm build && pnpm test

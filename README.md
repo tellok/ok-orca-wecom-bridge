@@ -93,3 +93,14 @@ src/session.mjs 管理会话，history.mjs 选择读取方式，journal.mjs 隔�
 项目采用 [MIT 许可证](LICENSE)。打包的第三方代码遵循各自的[许可声明](THIRD_PARTY_NOTICES.txt)。
 
 仓库使用 GitHub 主题 `orca-plugin`。按照 [Orca 收录说明](https://onorca.dev/plugins/add/)，每次发布前运行 `pnpm check`，核对依赖声明并提交生成的 worker.mjs 和 mcp.mjs。在干净检出中运行 `orca plugin check .` 和 `orca plugin release-entry .`，再推送与清单版本一致的新标签 `vX.Y.Z`。已收录的版本标签不得移动。
+
+## 版本管理和发布
+
+1. 用户可感知的改动随代码提交变更集。运行 `pnpm changeset`，选择 `ok-orca-wecom-bridge` 和版本增量，写一行中文说明。用 `pnpm version:plan` 查看计划。无需手改版本或打标签。
+2. 推送到 main 后，**Version PR** 检测待处理的变更集。没有变更时跳过。存在变更时，使用固定的 Changesets CLI 在 `release/version-update` 创建或更新唯一的版本 PR，同时更新包和 Orca 清单、CHANGELOG 及来源记录。MCP 从清单读取版本。锁文件只在依赖变化时更新。
+3. 检查版本 PR 的说明和版本号，等待 **Check PR** 重算并核对合并结果。若 main 前进，等待版本 PR 刷新后再合并。请勿直接向版本分支提交。
+4. 合并版本 PR 后，**Plugin release** 核对原始合并提交、PR 和变更集，重建版本树，执行构建及全部测试，检查仓库内置文件与构建一致。随后创建 `vX.Y.Z` 标签和 [GitHub Release](https://github.com/tellok/ok-orca-wecom-bridge/releases)，提供 `ok-orca-wecom-bridge_X.Y.Z.zip` 和同名 `.sha256`。在下载目录运行 `shasum -a 256 -c ok-orca-wecom-bridge_X.Y.Z.zip.sha256`，将 X.Y.Z 换成真实版本，验证后解压并在 Orca 安装。只发布稳定版插件，不发 npm。
+
+仓库维护者须在 Actions Secrets 中设置仅授权本仓库的 `VERSION_PR_TOKEN`，赋予 Contents 和 Pull requests 读写权限。凭据缺失或轮换后，在 main 上重新运行 Version PR。正式发布使用独立的内置令牌，构建任务只读。普通提交不会触发正式交付。
+
+若已合并版本未成功发布，在 Actions → Plugin release → Run workflow 选择 main，填写原版本 PR 编号和原始合并提交的完整 SHA。补发会重验来源和下载字节，不移动冲突标签，不覆盖内容不同的附件，也不将较旧版本设为 Latest。若版本树不符，请先查明合并时的额外改动，勿手动伪造来源记录。

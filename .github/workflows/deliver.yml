@@ -1,0 +1,91 @@
+name: Verified ZIP
+on:
+  workflow_call:
+    inputs:
+      base:
+        type: string
+        required: true
+      source:
+        type: string
+        required: true
+      tag:
+        type: string
+        required: true
+env:
+  SOURCE: ${{ inputs.source }}
+  TAG: ${{ inputs.tag }}
+  TOOLCHAIN_STRICT: '1'
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      hash: ${{ steps.pack.outputs.hash }}
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ inputs.base }}
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version-file: .node-version
+      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Reproduce version tree and build original merge
+        run: |
+          node scripts/version.mjs verify "$SOURCE"
+          git reset --hard "$SOURCE"
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm build
+          pnpm test
+      - id: pack
+        run: mkdir delivery && node scripts/release.mjs pack
+      - id: upload
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: plugin-${{ inputs.source }}-${{ github.run_attempt }}
+          path: delivery/
+          retention-days: 1
+          if-no-files-found: error
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    concurrency:
+      group: plugin-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          merge-multiple: true
+          path: delivery
+      - id: assets
+        env:
+          EXPECTED: ${{ needs.build.outputs.hash }}
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/release.mjs assets
+      - uses: tellok/actions/github-actions/github-release@9df224593aad286a012adc6760fa7de7cb175e22
+        id: publish
+        with:
+          operation: publish
+          source: ${{ inputs.source }}
+          tag: ${{ inputs.tag }}
+          name: ${{ inputs.tag }}
+          notes-file: delivery/notes.md
+          assets-file: assets.json
+          latest: ${{ steps.assets.outputs.latest }}
+      - name: Verify tag, Latest and downloaded bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ steps.publish.outputs.id }}
+        run: node scripts/release.mjs confirm
