@@ -4,10 +4,10 @@
 
 ## 从 GitHub 安装
 
-在 Orca 所在的 Mac 上运行以下命令。私有仓库需要本机 Git 已通过 SSH 获得读取权限。
+在 Orca 所在的 Mac 上运行以下命令。
 
 ```sh
-orca plugin install git@github.com:tellok/ok-orca-wecom-bot.git
+orca plugin install tellok/ok-orca-wecom-bridge
 ```
 
 首次安装会显示权限和指纹。确认仓库、提交和权限后执行 Orca 打印的完整批准命令。进入设置中的 Plugins 确认已启用，打开侧栏「企微会话桥」，按下方第 4 步连接。代码更新后可用 `orca plugin update tellok.wecom-bridge` 检查更新。
