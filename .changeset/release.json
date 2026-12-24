@@ -1,9 +1,9 @@
 {
-  "source": "77d5dd82595f97b030161a8f2cf708c1692e7383",
+  "source": "bb9e09b78327216b096b9e3cc239a9185cfe3504",
   "name": "ok-orca-wecom-bridge",
-  "oldVersion": "0.6.0",
-  "newVersion": "0.6.1",
+  "oldVersion": "0.6.1",
+  "newVersion": "0.6.2",
   "changesets": [
-    "probe-stale-connections"
+    "maintenance-release"
   ]
 }
