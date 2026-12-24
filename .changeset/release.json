@@ -1,10 +1,12 @@
 {
-  "source": "527fffbd0e9d31675e960fd65ea37ddd9979cad0",
+  "source": "06fd964e80285c923ffaf25267589d08f3866090",
   "name": "ok-orca-wecom-bridge",
-  "oldVersion": "0.4.0",
-  "newVersion": "0.5.0",
+  "oldVersion": "0.5.0",
+  "newVersion": "0.6.0",
   "changesets": [
-    "relay-delegated-replies",
-    "trace-video-intake"
+    "allow-wecom-video-cdn",
+    "bundle-standalone-mcp",
+    "isolate-unknown-receipts",
+    "use-orca-log-settings"
   ]
 }
