@@ -46,6 +46,15 @@ Orca 外层条目提供时间及宿主等级。插件写入的消息中另有 `l
 3. 查 `input.duplicate`、`media.failed`、`media.full` 和 `input.failed.*`。有 `agent.send_now` 表示尝试即时提交，`agent.submitted` 中的 `receipt` 表示是否拿到请求标识，不能单凭此判断模型已经采纳插话。
 4. `history.fallback.*` 表示切换到本机只读历史，`history.matched` 给出匹配数量。`outbox.sent` 表示发送成功，`delivery.retry` 表示退避重试，`outbox.unknown` 需要先到企微核实是否收到，再在面板处理。
 
+### 定位视频读取失败
+
+开启 `debug` 后按 `trace` 和附件序号 `item` 查找同一视频，`quoted=true` 表示引用。诊断仅覆盖实际收到的视频项。
+
+- `media.start` 的 `hasVideo`、`hasUrl`、`hasKey` 表示视频字段、地址和密钥是否存在。
+- `media.failed` 的 `stage` 区分缺视频字段（`missing_video`）、缺地址（`missing_url`）、地址无效（`invalid_url`）、域名拒绝（`blocked_domain`）、协议或凭据等不合规（`unsafe_url`）。`host` 为主机名摘要，`domain` 仅显示匹配的预设后缀，`allowed` 仅表示域名匹配。
+- 下载阶段包括 `network`、`http` 和 `body`。查看超时标记 `timeout`、响应码 `status` 和已读取字节数 `received`。后续失败可定位到 `decrypt`（解密）、`container`（格式识别）或 `store`（保存）。超限和缓存不足分别查 `media.large`、`media.full`。
+- `media.saved` 表示原件已保存，`decrypted=false` 表示无密钥而跳过解密，`container` 为识别格式。`media.preview` 的 `frames` 表示可用帧数，`stage` 区分工具缺失、探测失败、流无效、抽帧失败、帧数据异常、写入失败和完成（依次为 `tools_missing`、`ffprobe`、`invalid_stream`、`ffmpeg`、`frames_invalid`、`frame_write`、`ready`）。
+
 ## 视频与引用
 
 在群内引用一条文字、图片或视频消息并 @ 机器人，或在私聊中直接发送视频。插件将当前问题和引用内容分开标注，交给同一个 Orca 会话。仅能读取企微实际推送的内容，无法凭消息占位符或群历史找回附件。[企业微信官方插件的引用解析](https://github.com/WecomTeam/wecom-openclaw-plugin/blob/main/src/message-parser.ts) 同样使用 quote.video。

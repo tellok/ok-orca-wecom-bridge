@@ -1,3 +1,4 @@
+import { diagnostics } from '../src/diagnostics.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createCipheriv, randomBytes, randomUUID } from 'node:crypto';
@@ -99,4 +100,67 @@ test('无效、过期、超限和来源异常均保留问题，隐藏临时链�
     downloadVideo({ url }, async () => new Response('', { headers: { 'content-length': String(videoLimit + 33) } })),
     TooLarge,
   );
+});
+
+test('同一输入逐项定位直接和引用视频故障并隐藏敏感数据', async (t) => {
+  const { token } = request(t);
+  const entries = [];
+  const { log } = await diagnostics({ storage: { get: () => 'debug' }, log: (line) => entries.push(JSON.parse(line)) });
+  const quote = {
+    msgtype: 'mixed',
+    mixed: {
+      msg_item: [
+        { msgtype: 'video' },
+        { video: {} },
+        { video: { url: 'https://private.invalid/secret' } },
+        { video: { url } },
+        { video: { url, aeskey: 'private' } },
+        { video: { url } },
+        { video: { url } },
+      ],
+    },
+  };
+  const replies = [
+    new Response(mp4),
+    new Response(null, { status: 403 }),
+    new Response('bad'),
+    new Response('bad'),
+    new Error('private'),
+  ];
+  const text = await prompt({}, { ...question, video: { url }, quote }, token, {
+    log,
+    request: async () => {
+      const r = replies.shift();
+      if (r instanceof Error) throw r;
+      return r;
+    },
+    preview: async () => {
+      throw Error('private');
+    },
+  });
+  assert.match(text, /这个操作对吗？[\s\S]*视频原件[\s\S]*引用内容/);
+  const saved = entries.find((e) => e.event === 'media.saved');
+  assert.equal(saved.quoted, false);
+  assert.equal(saved.container, 'mp4');
+  assert.equal(saved.received, mp4.length);
+  assert.equal(saved.domain, 'qq.com');
+  assert.equal(saved.allowed, true);
+  assert.equal(saved.decrypted, false);
+  assert.equal(entries.find((e) => e.event === 'media.preview').frames, 0);
+  const failures = entries.filter((e) => e.event === 'media.failed');
+  assert.deepEqual(
+    failures.map((e) => e.stage),
+    ['missing_video', 'missing_url', 'blocked_domain', 'http', 'decrypt', 'container', 'network'],
+  );
+  assert.ok(failures.every((e, i) => e.quoted && e.item === i + 2 && e.trace === saved.trace));
+  assert.equal(failures[0].hasVideo, false);
+  assert.equal(failures[1].hasUrl, false);
+  assert.equal(failures[2].allowed, false);
+  assert.match(failures[2].host, /^[a-f0-9]{12}$/);
+  assert.equal(failures[3].status, 403);
+  assert.equal(failures[4].hasKey, true);
+  assert.equal(failures[5].received, 3);
+  assert.equal(replies.length, 0);
+  assert.doesNotMatch(JSON.stringify(entries), /private|secret|weixin|这个操作|\.mp4/);
+  assert.ok(!JSON.stringify(entries).includes(token));
 });

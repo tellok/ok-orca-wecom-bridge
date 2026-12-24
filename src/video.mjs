@@ -6,24 +6,32 @@ import { join, dirname, basename } from 'node:path';
 
 const run = promisify(execFile);
 export const videoLimit = 100 * 1024 * 1024;
-export function mediaUrl(raw) {
+export const domains = Object.freeze(['qq.com', 'weixin.work', 'wecom.work', 'qpic.cn']);
+export function mediaUrl(raw, report = {}) {
+  report.stage = report.hasVideo === false ? 'missing_video' : !raw ? 'missing_url' : 'invalid_url';
   const url = new URL(raw);
-  if (
-    url.protocol !== 'https:' ||
-    url.username ||
-    url.password ||
-    url.port ||
-    !/(^|\.)(qq\.com|weixin\.work|wecom\.work|qpic\.cn)$/.test(url.hostname)
-  )
+  report.host = url.hostname;
+  report.domain = domains.find((d) => url.hostname === d || url.hostname.endsWith('.' + d));
+  report.allowed = !!report.domain;
+  report.stage = !report.allowed ? 'blocked_domain' : 'unsafe_url';
+  if (!report.allowed || url.protocol !== 'https:' || url.username || url.password || url.port)
     throw Error('异常媒体来源');
+  report.stage = 'network';
   return url.href;
 }
 export class TooLarge extends Error {}
-export async function downloadVideo(media, request = fetch) {
+export async function downloadVideo(media, request = fetch, report = {}) {
   // Limit the ciphertext before buffering it. The SDK strips up to 32 padding bytes.
-  const response = await request(mediaUrl(media.url), { signal: AbortSignal.timeout(90000), redirect: 'error' });
+  const response = await request(mediaUrl(media?.url, report), {
+    signal: AbortSignal.timeout(90000),
+    redirect: 'error',
+  });
+  report.status = response.status;
+  report.received = 0;
+  report.stage = response.ok ? 'body' : 'http';
   if (!response.ok || !response.body) throw Error('视频下载失败');
   if (Number(response.headers.get('content-length')) > videoLimit + 32) {
+    report.stage = 'size';
     await response.body.cancel();
     throw new TooLarge();
   }
@@ -31,13 +39,22 @@ export async function downloadVideo(media, request = fetch) {
   let size = 0;
   for await (const chunk of response.body) {
     size += chunk.length;
-    if (size > videoLimit + 32) throw new TooLarge();
+    report.received = size;
+    if (size > videoLimit + 32) {
+      report.stage = 'size';
+      throw new TooLarge();
+    }
     chunks.push(chunk);
   }
   const raw = Buffer.concat(chunks, size);
+  report.stage = 'decrypt';
   const buffer = media.aeskey ? decryptFile(raw, media.aeskey) : raw;
+  report.decrypted = !!media.aeskey;
+  report.stage = 'size';
   if (buffer.length > videoLimit) throw new TooLarge();
-  return { buffer, ext: videoFormat(buffer) };
+  report.stage = 'container';
+  report.container = videoFormat(buffer);
+  return { buffer, ext: report.container };
 }
 function videoFormat(buf) {
   if (buf.length >= 16 && buf.toString('latin1', 4, 8) === 'ftyp') {
@@ -50,7 +67,12 @@ function videoFormat(buf) {
   if (buf.length > 12 && buf.readUInt32BE(0) === 0x1a45dfa3 && buf.subarray(0, 256).includes('webm')) return 'webm';
   throw Error('无法识别视频容器');
 }
-export async function previews(path, store = (path, data) => writeFile(path, data, { mode: 0o600, flag: 'wx' })) {
+export async function previews(
+  path,
+  store = (path, data) => writeFile(path, data, { mode: 0o600, flag: 'wx' }),
+  report = {},
+) {
+  report.stage = 'tools_missing';
   const dir = dirname(path),
     prefix = basename(path) + '-frame-';
   const options = { timeout: 15000, maxBuffer: 128 * 1024, killSignal: 'SIGKILL' };
@@ -62,6 +84,7 @@ export async function previews(path, store = (path, data) => writeFile(path, dat
     } catch {
       continue;
     }
+    report.stage = 'ffprobe';
     const { stdout } = await run(
       join(bin, 'ffprobe'),
       [...input, '-select_streams', 'V:0', '-show_entries', 'stream=width,height:format=duration', '-of', 'json', path],
@@ -70,7 +93,9 @@ export async function previews(path, store = (path, data) => writeFile(path, dat
     const info = JSON.parse(stdout),
       stream = info.streams?.[0],
       seconds = Number(info.format?.duration);
+    report.stage = 'invalid_stream';
     if (!stream || !(seconds > 0 && seconds <= 86400) || !(stream.width * stream.height <= 33554432)) return [];
+    report.stage = 'ffmpeg';
     const { stdout: pngs } = await run(
       join(bin, 'ffmpeg'),
       [
@@ -100,6 +125,7 @@ export async function previews(path, store = (path, data) => writeFile(path, dat
       { ...options, encoding: 'buffer', maxBuffer: 12 * 1024 * 1024 },
     );
     // Split complete PNGs in memory so the cache can admit each frame before disk I/O.
+    report.stage = 'frames_invalid';
     const frames = [];
     let start = 0;
     while (start < pngs.length && frames.length < 6) {
@@ -114,6 +140,7 @@ export async function previews(path, store = (path, data) => writeFile(path, dat
           try {
             await store(name, pngs.subarray(start, end));
           } catch {
+            report.stage = 'frame_write';
             return frames;
           }
           frames.push(name);
@@ -123,6 +150,7 @@ export async function previews(path, store = (path, data) => writeFile(path, dat
       }
       if (start !== end) return frames;
     }
+    if (frames.length && start === pngs.length) report.stage = 'ready';
     return frames;
   }
   return [];
