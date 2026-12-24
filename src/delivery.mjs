@@ -1,4 +1,4 @@
-import { history } from './history.mjs';
+import { deliveryHistory } from './history.mjs';
 import { randomUUID } from 'node:crypto';
 import { hash, ensureRoom, sendNow, route, outputs } from './session.mjs';
 import { images, prompt, upload, attachment, checksum } from './media.mjs';
@@ -29,7 +29,7 @@ export function bridge({
   log = () => {},
   ensure = ensureRoom,
   send = sendNow,
-  read = history,
+  read = deliveryHistory,
   prepare = prompt,
   files = images,
   alive = () => true,
@@ -219,20 +219,31 @@ export function bridge({
       stage = 'history';
       const rows = await read(r.id, r.after, jobs, undefined, undefined, (event) => log('debug', event, trace));
       stage = 'outputs';
-      const { result, turns } = outputs(
+      const { result, turns, waiting } = outputs(
         rows,
         jobs.map((j) => j.token),
       );
       log('debug', 'history.matched', { ...trace, rows: rows.length, turns: turns.length, outputs: result.length });
+      for (const job of jobs) {
+        if (!waiting.has(job.token)) continue;
+        job.delegated = true;
+        log('debug', 'delegation.waiting', { room: r.key, token: job.token });
+      }
+      for (const turn of turns)
+        if (turn.continuation) log('debug', 'delegation.matched', { room: r.key, token: turn.token });
       const last = turns.at(-1);
       const finished =
         last && turns.every((t) => ['completed', 'failed', 'cancelled', 'interrupted'].includes(t.state));
-      const end = finished
-        ? rows.reduce((n, x) => (x.parent === last.id || x.id === last.id ? Math.max(n, x.ordinal) : n), 0)
-        : 0;
-      const done = jobs.filter((j) =>
+      // A later mail turn cannot acknowledge a separate, still unprocessed input.
+      const direct = turns.findLast((t) => !t.continuation);
+      const end =
+        finished && direct
+          ? rows.reduce((n, x) => (x.parent === direct.id || x.id === direct.id ? Math.max(n, x.ordinal) : n), 0)
+          : 0;
+      const settled = jobs.filter((j) =>
         rows.some((x) => x.role === 'user' && x.ordinal <= end && x.text.startsWith('[wecom:' + j.token + ']')),
       );
+      const done = settled.filter((j) => !waiting.has(j.token));
       const batch = [],
         counts = new Map();
       for (const row of result) {
@@ -245,7 +256,7 @@ export function bridge({
             batch.push({ id: hash(key, count, i), token: row.token, text, time: Date.now() });
         }
       }
-      for (const job of done) {
+      for (const job of settled) {
         for (const name of await files(job.token)) {
           const id = job.token + name;
           if (!r.sent.includes(id))
@@ -259,7 +270,7 @@ export function bridge({
             });
         }
       }
-      if (finished && (last.state !== 'completed' || (!r.sent.length && !batch.length)))
+      if (finished && !waiting.has(last.token) && (last.state !== 'completed' || (!r.sent.length && !batch.length)))
         batch.push({
           id: 'notice-' + last.token,
           text: '本轮已结束，未能正常完成回复，请检查 Orca。',
@@ -280,7 +291,7 @@ export function bridge({
         return;
       }
       await serial(r.key, async () => {
-        if (r.outbox?.length) return;
+        if (r.outbox?.length || !done.length) return;
         const next = { ...r, jobs: r.jobs.filter((j) => !done.includes(j)), retry: 0, failures: 0 };
         if (!next.jobs.length) {
           delete next.after;

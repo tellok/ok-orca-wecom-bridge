@@ -70,19 +70,97 @@ export async function ensureRoom(bot, r, call = cli) {
   return r.id;
 }
 export const sendNow = (id, text, call = cli) => call('agent', 'send', id, '--text', text, '--now');
-// Only forward turns opened by a persisted, random bridge prompt.
+// Orca mail notices carry payload offsets into the user message. Never search
+// arbitrary prose for a dispatch ID or treat worker text as a bridge prompt.
+function completions(row, pending) {
+  const { senders, orchestration } = row.origin;
+  if (
+    orchestration?.message !== 'mail-notice' ||
+    !Array.isArray(senders) ||
+    !Array.isArray(orchestration.messages) ||
+    !orchestration.messages.length
+  )
+    return [];
+  const matches = [];
+  for (const message of orchestration.messages) {
+    const span = message?.content?.payload;
+    if (
+      !Array.isArray(span) ||
+      span.length !== 2 ||
+      !span.every(Number.isSafeInteger) ||
+      span[0] < 0 ||
+      span[1] <= span[0] ||
+      span[1] > row.text.length
+    )
+      return [];
+    let payload;
+    try {
+      payload = JSON.parse(row.text.slice(...span));
+    } catch {
+      return [];
+    }
+    const task = pending.get(payload?.dispatchId);
+    if (!task || !['succeeded', 'failed', 'cancelled', 'interrupted'].includes(payload.outcome)) return [];
+    if (
+      message.from !== task.worker.address ||
+      !senders.some(
+        (s) =>
+          s?.relation === 'worker' &&
+          s.party?.address === task.worker.address &&
+          s.party.orcaSessionId === task.worker.orcaSessionId,
+      )
+    )
+      return [];
+    matches.push(task);
+  }
+  return matches;
+}
+
 export function outputs(rows, tokens) {
   const prompts = new Map(),
     turns = new Map(),
+    pending = new Map(),
+    replies = new Map(),
     result = [],
     tails = new Map();
+  let current;
   for (const row of rows) {
     if (row.parent) tails.set(row.parent, row.ordinal);
     if (row.role === 'user') {
-      const token = tokens.find((t) => row.text.startsWith('[wecom:' + t + ']'));
-      if (token) prompts.set(row.id, token);
+      if (row.origin?.kind === 'agent') {
+        const tasks = completions(row, pending);
+        if (tasks.length) replies.set(row.id, tasks);
+      } else {
+        const token = tokens.find((t) => row.text.startsWith('[wecom:' + t + ']'));
+        if (token) prompts.set(row.id, token);
+      }
     }
-    if (row.kind === 'turn' && prompts.has(row.opener)) turns.set(row.id, { ...row, token: prompts.get(row.opener) });
+    if (row.kind === 'turn') {
+      current = undefined;
+      const tasks = replies.get(row.opener);
+      const token = prompts.get(row.opener) ?? tasks?.[0].token;
+      if (!token) continue;
+      current = { ...row, token, continuation: !!tasks };
+      turns.set(row.id, current);
+      // A notice may arrive before its turn. Keep waiting until the turn exists.
+      for (const task of tasks || []) pending.delete(task.dispatch);
+    }
+    if (row.kind === 'agent-start') {
+      // Thread-scoped starts lack a parent. Require both ordering and a time match.
+      const owner = row.parent ? turns.get(row.parent) : current;
+      if (!owner || !row.dispatch || !row.worker?.address || !row.worker.orcaSessionId) continue;
+      if (
+        !row.parent &&
+        !(
+          Number.isFinite(row.observed) &&
+          Number.isFinite(owner.started) &&
+          row.observed >= owner.started &&
+          (owner.ended == null ? owner.state === 'running' : row.observed <= owner.ended)
+        )
+      )
+        continue;
+      pending.set(row.dispatch, { dispatch: row.dispatch, worker: row.worker, token: owner.token });
+    }
   }
   for (const row of rows) {
     const turn = turns.get(row.parent);
@@ -90,5 +168,5 @@ export function outputs(rows, tokens) {
     // A later item seals earlier prose. Never publish an in-progress tail.
     if (turn.state === 'completed' || tails.get(turn.id) > row.ordinal) result.push({ ...row, token: turn.token });
   }
-  return { result, turns: [...turns.values()] };
+  return { result, turns: [...turns.values()], waiting: new Set([...pending.values()].map((t) => t.token)) };
 }

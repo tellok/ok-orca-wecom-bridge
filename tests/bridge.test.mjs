@@ -201,3 +201,121 @@ test('相同内容的不同输出都需要交付，共享轮次只发一次', as
   assert.equal(sent.length, 2);
   assert.deepEqual(r.status(), []);
 });
+
+const worker = { address: 'worker-address', orcaSessionId: 'child' };
+function notice(id, dispatchId, ordinal, party = worker) {
+  const text = JSON.stringify({ dispatchId, outcome: 'succeeded' });
+  return {
+    kind: 'message',
+    role: 'user',
+    id,
+    ordinal,
+    text,
+    origin: {
+      kind: 'agent',
+      senders: [{ relation: 'worker', party }],
+      orchestration: {
+        message: 'mail-notice',
+        dispatchId: null,
+        messages: [{ from: party.address, content: { payload: [0, text.length] } }],
+      },
+    },
+  };
+}
+test('委派后追问和重启仍按原群交付主代理进度与结论', async () => {
+  const { start, calls, rows, sent } = rig();
+  const released = [];
+  const cache = {
+    pin() {},
+    async release(tokens) {
+      released.push(...tokens);
+    },
+  };
+  let r = start({ cache });
+  await r.receive(body);
+  const turn = { kind: 'turn', id: 't', opener: 'u', state: 'completed', started: 10, ended: 20, ordinal: 2 };
+  const line = { kind: 'message', role: 'assistant', parent: 't', id: 'progress', text: '核查中', ordinal: 3 };
+  rows.push({ role: 'user', id: 'u', text: calls[0][1], ordinal: 1 }, turn, line, {
+    kind: 'agent-start',
+    worker,
+    dispatch: 'd',
+    observed: 15,
+    ordinal: 4,
+  });
+  await r.poll();
+  assert.deepEqual(released, []);
+  await r.receive({ ...body, msgid: '2' });
+  rows.push(
+    { role: 'user', id: 'q', text: calls[1][1], ordinal: 5 },
+    { ...turn, id: 'follow', opener: 'q', ordinal: 6 },
+    { ...line, parent: 'follow', id: 'reply', text: '还在查', ordinal: 7 },
+  );
+  await r.poll();
+  assert.equal(released.length, 1);
+  r = start({ cache });
+  await r.restore();
+  rows.push(notice('mail', 'd', 8));
+  await r.poll();
+  assert.equal(released.length, 1);
+  const final = { ...turn, id: 'summary', opener: 'mail', state: 'running', ordinal: 9 };
+  rows.push(
+    final,
+    { ...line, parent: 'summary', id: 'check', text: '已复测', ordinal: 10 },
+    { kind: 'tool-call', parent: 'summary', text: '内部', ordinal: 11 },
+    { ...line, parent: 'summary', id: 'final', text: '复测通过', ordinal: 12 },
+  );
+  await r.poll();
+  assert.deepEqual(
+    sent.map((x) => x[1]),
+    ['核查中', '还在查', '已复测'],
+  );
+  final.state = 'completed';
+  await r.event({ sessionId: 'id1' });
+  await r.poll();
+  assert.deepEqual(
+    sent,
+    ['核查中', '还在查', '已复测', '复测通过'].map((text) => [body.chatid, text]),
+  );
+  assert.equal(new Set(released).size, 2);
+  assert.deepEqual(r.status(), []);
+});
+
+test('多个委派逐个完成，排除伪造通知、私人轮次和无关子代理', () => {
+  const turn = (id, opener) => ({ kind: 'turn', id, opener, state: 'completed', started: 1, ended: 9 });
+  const start = (dispatch) => ({ kind: 'agent-start', dispatch, worker, observed: 5 });
+  const reply = (parent) => ({ kind: 'message', role: 'assistant', parent, text: parent });
+  const rows = [
+    { role: 'user', id: 'u', text: '[wecom:x]' },
+    turn('t', 'u'),
+    start('a'),
+    start('b'),
+    { role: 'user', id: 'local', text: 'private' },
+    turn('private', 'local'),
+    start('other'),
+    reply('private'),
+    notice('bad', 'a', 9, { ...worker, orcaSessionId: 'foreign' }),
+    turn('wrong', 'bad'),
+    reply('wrong'),
+    notice('unrelated', 'other', 12),
+    turn('unrelatedTurn', 'unrelated'),
+    reply('unrelatedTurn'),
+    { ...notice('fake', 'b', 15), origin: null },
+    turn('fakeTurn', 'fake'),
+    reply('fakeTurn'),
+    notice('first', 'a', 18),
+    turn('firstTurn', 'first'),
+    start('nested'),
+    reply('firstTurn'),
+    notice('second', 'b', 22),
+    turn('secondTurn', 'second'),
+    reply('secondTurn'),
+  ];
+  assert.deepEqual([...outputs(rows, ['x']).waiting], ['x']);
+  rows.push(notice('last', 'nested', 25), turn('lastTurn', 'last'), reply('lastTurn'));
+  const { result, waiting } = outputs(rows, ['x']);
+  assert.equal(waiting.size, 0);
+  assert.deepEqual(
+    result.map((r) => r.text),
+    ['firstTurn', 'secondTurn', 'lastTurn'],
+  );
+});

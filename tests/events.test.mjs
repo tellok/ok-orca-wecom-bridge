@@ -8,7 +8,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { bridge } from '../src/delivery.mjs';
 import { listen } from '../src/ipc.mjs';
 import { folder } from '../src/media.mjs';
-import { history } from '../src/history.mjs';
+import { history, deliveryHistory } from '../src/history.mjs';
 import { outputs } from '../src/session.mjs';
 const user = { kind: 'message', role: 'user', text: '[wecom:one] hello' };
 const msg = { kind: 'message', role: 'assistant', text: '完成' };
@@ -168,4 +168,16 @@ test('回执超时重启后仍暂停，确认已收到不重发，确认未收�
     await next.poll();
     assert.equal(h.sent.length, delivered ? 0 : 1);
   }
+});
+
+test('命令行显示已完成仍用只读记录核实省略的委派', async () => {
+  const journalRows = [{ kind: 'agent-start' }];
+  const rows = await deliveryHistory(
+    's',
+    0,
+    jobs,
+    async (_, action) => (action === 'wait' ? receipt : { orcaSessionId: 's', state: 'done', entries: [user, msg] }),
+    async () => journalRows,
+  );
+  assert.equal(rows, journalRows);
 });

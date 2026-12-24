@@ -40,11 +40,21 @@ export async function history(id, after, jobs, call = cli, fallback = journal, r
     report(done ? 'history.cli_done' : 'history.cli_working');
     return [
       { kind: 'message', role: 'user', id: 'input', text: data.entries[start].text, ordinal: 1 },
-      { kind: 'turn', id: token, opener: 'input', state: done ? 'completed' : 'running', ordinal: 2 },
+      { kind: 'turn', synthetic: true, id: token, opener: 'input', state: done ? 'completed' : 'running', ordinal: 2 },
       ...entries.map((e, i) => ({ ...e, id: 'cli-' + i, parent: token, ordinal: i + 3 })),
     ];
   } catch {
     report('history.fallback.' + stage);
     return fallback(id, after);
   }
+}
+
+// agent read omits thread-level agent-start entries even for a successful own turn.
+// Confirm closure against the journal before releasing a job and its pinned attachments.
+export async function deliveryHistory(id, after, jobs, call = cli, fallback = journal, report = () => {}) {
+  if (jobs.some((job) => job.delegated)) return fallback(id, after);
+  const rows = await history(id, after, jobs, call, fallback, report);
+  if (!rows.some((row) => row.synthetic && row.state === 'completed')) return rows;
+  report('history.verify_delegation');
+  return fallback(id, after);
 }

@@ -28610,22 +28610,68 @@ async function ensureRoom(bot, r, call = cli) {
   return r.id;
 }
 var sendNow = (id, text, call = cli) => call("agent", "send", id, "--text", text, "--now");
+function completions(row, pending) {
+  const { senders, orchestration } = row.origin;
+  if (orchestration?.message !== "mail-notice" || !Array.isArray(senders) || !Array.isArray(orchestration.messages) || !orchestration.messages.length)
+    return [];
+  const matches = [];
+  for (const message of orchestration.messages) {
+    const span = message?.content?.payload;
+    if (!Array.isArray(span) || span.length !== 2 || !span.every(Number.isSafeInteger) || span[0] < 0 || span[1] <= span[0] || span[1] > row.text.length)
+      return [];
+    let payload;
+    try {
+      payload = JSON.parse(row.text.slice(...span));
+    } catch {
+      return [];
+    }
+    const task = pending.get(payload?.dispatchId);
+    if (!task || !["succeeded", "failed", "cancelled", "interrupted"].includes(payload.outcome)) return [];
+    if (message.from !== task.worker.address || !senders.some(
+      (s) => s?.relation === "worker" && s.party?.address === task.worker.address && s.party.orcaSessionId === task.worker.orcaSessionId
+    ))
+      return [];
+    matches.push(task);
+  }
+  return matches;
+}
 function outputs(rows, tokens) {
-  const prompts = /* @__PURE__ */ new Map(), turns = /* @__PURE__ */ new Map(), result = [], tails = /* @__PURE__ */ new Map();
+  const prompts = /* @__PURE__ */ new Map(), turns = /* @__PURE__ */ new Map(), pending = /* @__PURE__ */ new Map(), replies = /* @__PURE__ */ new Map(), result = [], tails = /* @__PURE__ */ new Map();
+  let current;
   for (const row of rows) {
     if (row.parent) tails.set(row.parent, row.ordinal);
     if (row.role === "user") {
-      const token = tokens.find((t) => row.text.startsWith("[wecom:" + t + "]"));
-      if (token) prompts.set(row.id, token);
+      if (row.origin?.kind === "agent") {
+        const tasks = completions(row, pending);
+        if (tasks.length) replies.set(row.id, tasks);
+      } else {
+        const token = tokens.find((t) => row.text.startsWith("[wecom:" + t + "]"));
+        if (token) prompts.set(row.id, token);
+      }
     }
-    if (row.kind === "turn" && prompts.has(row.opener)) turns.set(row.id, { ...row, token: prompts.get(row.opener) });
+    if (row.kind === "turn") {
+      current = void 0;
+      const tasks = replies.get(row.opener);
+      const token = prompts.get(row.opener) ?? tasks?.[0].token;
+      if (!token) continue;
+      current = { ...row, token, continuation: !!tasks };
+      turns.set(row.id, current);
+      for (const task of tasks || []) pending.delete(task.dispatch);
+    }
+    if (row.kind === "agent-start") {
+      const owner = row.parent ? turns.get(row.parent) : current;
+      if (!owner || !row.dispatch || !row.worker?.address || !row.worker.orcaSessionId) continue;
+      if (!row.parent && !(Number.isFinite(row.observed) && Number.isFinite(owner.started) && row.observed >= owner.started && (owner.ended == null ? owner.state === "running" : row.observed <= owner.ended)))
+        continue;
+      pending.set(row.dispatch, { dispatch: row.dispatch, worker: row.worker, token: owner.token });
+    }
   }
   for (const row of rows) {
     const turn = turns.get(row.parent);
     if (!turn || row.role !== "assistant" || row.kind !== "message" || !row.text.trim()) continue;
     if (turn.state === "completed" || tails.get(turn.id) > row.ordinal) result.push({ ...row, token: turn.token });
   }
-  return { result, turns: [...turns.values()] };
+  return { result, turns: [...turns.values()], waiting: new Set([...pending.values()].map((t) => t.token)) };
 }
 
 // src/journal.mjs
@@ -28641,13 +28687,26 @@ async function journal(id, after = 0) {
   const columns = new Set(schema.split("\n").map((line) => line.split("|")[1]));
   if (!"session_id ordinal item_id kind message_role turn_item_id opener_item_id lifecycle_state payload_json root hidden subagent_row".split(" ").every((c) => columns.has(c)))
     throw Error("\u4E0D\u517C\u5BB9\u7684 Orca \u4F1A\u8BDD\u7ED3\u6784");
-  const sql = `SELECT ordinal,item_id as id,kind,message_role as role,turn_item_id as parent,opener_item_id as opener,lifecycle_state as state,CASE WHEN kind='message' THEN json_extract(payload_json,'$.body.blocks') END as blocks FROM journal_items WHERE session_id='${id}' AND ordinal>=${after} AND root=1 AND hidden=0 AND subagent_row=0 AND (kind IN ('turn','tool-call','tool') OR (kind='message' AND message_role IN ('assistant','user'))) ORDER BY ordinal`;
+  const sql = `SELECT ordinal,item_id as id,kind,message_role as role,turn_item_id as parent,
+    opener_item_id as opener,lifecycle_state as state,
+    CASE WHEN kind='message' THEN json_extract(payload_json,'$.body.blocks') END as blocks,
+    CASE WHEN message_role='user' THEN json_extract(payload_json,'$.body.from') END as origin,
+    CASE WHEN kind='agent-start' THEN json_extract(payload_json,'$.body.dispatchId') END as dispatch,
+    CASE WHEN kind='agent-start' THEN json_extract(payload_json,'$.body.worker.party') END as worker,
+    CASE WHEN kind='agent-start' THEN json_extract(payload_json,'$.observedAt') END as observed,
+    CASE WHEN kind='turn' THEN json_extract(payload_json,'$.body.startedAt') END as started,
+    CASE WHEN kind='turn' THEN json_extract(payload_json,'$.body.completedAt') END as ended
+    FROM journal_items WHERE session_id='${id}' AND ordinal>=${after} AND root=1 AND hidden=0 AND subagent_row=0
+    AND (kind IN ('turn','tool-call','tool','agent-start') OR (kind='message' AND message_role IN ('assistant','user')))
+    ORDER BY ordinal`;
   const { stdout } = await run3("/usr/bin/sqlite3", ["-readonly", "-json", "-cmd", ".timeout 2000", db, sql], {
     maxBuffer: 32e6,
     timeout: 8e3
   });
   return JSON.parse(stdout || "[]").map((row) => ({
     ...row,
+    origin: JSON.parse(row.origin || "null"),
+    worker: JSON.parse(row.worker || "null"),
     text: (JSON.parse(row.blocks || "[]") || []).filter((b) => b.type === "text").map((b) => b.text).join("")
   }));
 }
@@ -28680,13 +28739,21 @@ async function history(id, after, jobs, call = cli, fallback = journal, report =
     report(done ? "history.cli_done" : "history.cli_working");
     return [
       { kind: "message", role: "user", id: "input", text: data.entries[start].text, ordinal: 1 },
-      { kind: "turn", id: token, opener: "input", state: done ? "completed" : "running", ordinal: 2 },
+      { kind: "turn", synthetic: true, id: token, opener: "input", state: done ? "completed" : "running", ordinal: 2 },
       ...entries.map((e, i) => ({ ...e, id: "cli-" + i, parent: token, ordinal: i + 3 }))
     ];
   } catch {
     report("history.fallback." + stage);
     return fallback(id, after);
   }
+}
+async function deliveryHistory(id, after, jobs, call = cli, fallback = journal, report = () => {
+}) {
+  if (jobs.some((job) => job.delegated)) return fallback(id, after);
+  const rows = await history(id, after, jobs, call, fallback, report);
+  if (!rows.some((row) => row.synthetic && row.state === "completed")) return rows;
+  report("history.verify_delegation");
+  return fallback(id, after);
 }
 
 // src/delivery.mjs
@@ -28718,7 +28785,7 @@ function bridge({
   },
   ensure = ensureRoom,
   send = sendNow,
-  read = history,
+  read = deliveryHistory,
   prepare = prompt,
   files = images,
   alive = () => true
@@ -28906,17 +28973,26 @@ function bridge({
       stage = "history";
       const rows = await read(r.id, r.after, jobs, void 0, void 0, (event) => log("debug", event, trace));
       stage = "outputs";
-      const { result, turns } = outputs(
+      const { result, turns, waiting } = outputs(
         rows,
         jobs.map((j) => j.token)
       );
       log("debug", "history.matched", { ...trace, rows: rows.length, turns: turns.length, outputs: result.length });
+      for (const job of jobs) {
+        if (!waiting.has(job.token)) continue;
+        job.delegated = true;
+        log("debug", "delegation.waiting", { room: r.key, token: job.token });
+      }
+      for (const turn of turns)
+        if (turn.continuation) log("debug", "delegation.matched", { room: r.key, token: turn.token });
       const last = turns.at(-1);
       const finished = last && turns.every((t) => ["completed", "failed", "cancelled", "interrupted"].includes(t.state));
-      const end = finished ? rows.reduce((n, x) => x.parent === last.id || x.id === last.id ? Math.max(n, x.ordinal) : n, 0) : 0;
-      const done = jobs.filter(
+      const direct = turns.findLast((t) => !t.continuation);
+      const end = finished && direct ? rows.reduce((n, x) => x.parent === direct.id || x.id === direct.id ? Math.max(n, x.ordinal) : n, 0) : 0;
+      const settled = jobs.filter(
         (j) => rows.some((x) => x.role === "user" && x.ordinal <= end && x.text.startsWith("[wecom:" + j.token + "]"))
       );
+      const done = settled.filter((j) => !waiting.has(j.token));
       const batch = [], counts = /* @__PURE__ */ new Map();
       for (const row of result) {
         const key2 = hash(row.token, row.text.trim());
@@ -28928,7 +29004,7 @@ function bridge({
             batch.push({ id: hash(key2, count, i), token: row.token, text, time: Date.now() });
         }
       }
-      for (const job of done) {
+      for (const job of settled) {
         for (const name of await files(job.token)) {
           const id = job.token + name;
           if (!r.sent.includes(id))
@@ -28942,7 +29018,7 @@ function bridge({
             });
         }
       }
-      if (finished && (last.state !== "completed" || !r.sent.length && !batch.length))
+      if (finished && !waiting.has(last.token) && (last.state !== "completed" || !r.sent.length && !batch.length))
         batch.push({
           id: "notice-" + last.token,
           text: "\u672C\u8F6E\u5DF2\u7ED3\u675F\uFF0C\u672A\u80FD\u6B63\u5E38\u5B8C\u6210\u56DE\u590D\uFF0C\u8BF7\u68C0\u67E5 Orca\u3002",
@@ -28963,7 +29039,7 @@ function bridge({
         return;
       }
       await serial(r.key, async () => {
-        if (r.outbox?.length) return;
+        if (r.outbox?.length || !done.length) return;
         const next = { ...r, jobs: r.jobs.filter((j) => !done.includes(j)), retry: 0, failures: 0 };
         if (!next.jobs.length) {
           delete next.after;
