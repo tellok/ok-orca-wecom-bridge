@@ -41,6 +41,8 @@ TOOLCHAIN_STRICT=1 pnpm check
 orca plugin logs tellok.wecom-bridge --json
 ```
 
+出现 `sdk.ack.timeout` 时，只暂停当条未知消息。插件合并同时发生的检查，最多发两次心跳，每次等 3 秒。收到匹配回执会记录 `sdk.probe.responsive` 并保留连接。连续无响应记录 `sdk.probe.stale`，交由企微 SDK 重连。主动断开或凭证冲突会取消检查。查看 `sdk.closed` 的关闭码和 `connection.online` 判断恢复情况。详细等级可按 `request` 摘要看 `sdk.heartbeat` 和 `sdk.ack` 耗时，`sdk.ack.late` 表示近期迟到回执，仍需人工核实。关闭诊断不会停用探测。
+
 Orca 外层条目提供时间及宿主等级。插件写入的消息中另有 `level` 和 `event`。按 `trace` 关联一次输入，按 `room` 区分会话，按 `message` 识别重复回调。这些值均为短摘要。诊断不记录正文、凭证、原始标识、媒体地址、文件路径或完整异常；宿主自身日志独立，分享前仍请检查。
 
 1. 先查 `connection.online`、`connection.lost`、`connection.reconnecting`、`connection.conflict`。旧版出现 `worker reaped after idle period` 表示进程被宿主回收。

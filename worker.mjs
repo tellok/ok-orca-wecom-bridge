@@ -22156,7 +22156,7 @@ var require_index_cjs = __commonJS({
       MessageType["File"] = "file";
       MessageType["Video"] = "video";
     })(exports.MessageType || (exports.MessageType = {}));
-    var WsCmd = {
+    var WsCmd2 = {
       // ========== 开发者 → 企业微信 ==========
       /** 认证订阅 */
       SUBSCRIBE: "aibot_subscribe",
@@ -22240,7 +22240,7 @@ var require_index_cjs = __commonJS({
     function generateRandomString(length = 8) {
       return crypto.randomBytes(Math.ceil(length / 2)).toString("hex").substring(0, length);
     }
-    function generateReqId(prefix) {
+    function generateReqId2(prefix) {
       const timestamp = Date.now();
       const random = generateRandomString();
       return `${prefix}_${timestamp}_${random}`;
@@ -22366,8 +22366,8 @@ var require_index_cjs = __commonJS({
       sendAuth() {
         try {
           this.send({
-            cmd: WsCmd.SUBSCRIBE,
-            headers: { req_id: generateReqId(WsCmd.SUBSCRIBE) },
+            cmd: WsCmd2.SUBSCRIBE,
+            headers: { req_id: generateReqId2(WsCmd2.SUBSCRIBE) },
             body: {
               bot_id: this.botId,
               secret: this.botSecret,
@@ -22389,12 +22389,12 @@ var require_index_cjs = __commonJS({
       handleFrame(frame) {
         const cmd = frame.cmd || "";
         const reqId = frame.headers?.req_id || "";
-        if (frame.cmd === WsCmd.CALLBACK) {
+        if (frame.cmd === WsCmd2.CALLBACK) {
           this.logger.debug(`[server -> plugin] cmd=${cmd}, reqId=${reqId}, body=${JSON.stringify(frame.body)}`);
           this.onMessage?.(frame);
           return;
         }
-        if (frame.cmd === WsCmd.EVENT_CALLBACK) {
+        if (frame.cmd === WsCmd2.EVENT_CALLBACK) {
           this.logger.debug(`[server -> plugin] cmd=${cmd}, reqId=${reqId}, body=${JSON.stringify(frame.body)}`);
           if (frame.body?.event?.eventtype === "disconnected_event") {
             this.logger.warn("Received disconnected_event: a new connection has been established, this connection will be closed by server");
@@ -22414,7 +22414,7 @@ var require_index_cjs = __commonJS({
           return;
         }
         const actualReqId = frame.headers?.req_id || "";
-        if (actualReqId.startsWith(WsCmd.SUBSCRIBE)) {
+        if (actualReqId.startsWith(WsCmd2.SUBSCRIBE)) {
           if (frame.errcode !== 0) {
             this.logger.error(`Authentication failed: errcode=${frame.errcode}, errmsg=${frame.errmsg}`);
             this.onError?.(new Error(`Authentication failed: ${frame.errmsg} (code: ${frame.errcode})`));
@@ -22431,7 +22431,7 @@ var require_index_cjs = __commonJS({
           this.onAuthenticated?.();
           return;
         }
-        if (actualReqId.startsWith(WsCmd.HEARTBEAT)) {
+        if (actualReqId.startsWith(WsCmd2.HEARTBEAT)) {
           if (frame.errcode !== 0) {
             this.logger.warn(`Heartbeat ack error: errcode=${frame.errcode}, errmsg=${frame.errmsg}`);
             return;
@@ -22484,8 +22484,8 @@ var require_index_cjs = __commonJS({
         this.missedPongCount++;
         try {
           this.send({
-            cmd: WsCmd.HEARTBEAT,
-            headers: { req_id: generateReqId(WsCmd.HEARTBEAT) }
+            cmd: WsCmd2.HEARTBEAT,
+            headers: { req_id: generateReqId2(WsCmd2.HEARTBEAT) }
           });
         } catch (error) {
           this.logger.error("Failed to send heartbeat:", error.message);
@@ -22561,7 +22561,7 @@ var require_index_cjs = __commonJS({
        * @param cmd - 发送的命令类型，默认 WsCmd.RESPONSE
        * @returns Promise，收到回执时 resolve(回执帧)，超时或errcode非0时 reject(Error)
        */
-      sendReply(reqId, body, cmd = WsCmd.RESPONSE) {
+      sendReply(reqId, body, cmd = WsCmd2.RESPONSE) {
         return new Promise((resolve, reject) => {
           const frame = {
             cmd,
@@ -22728,7 +22728,7 @@ var require_index_cjs = __commonJS({
             this.logger.warn("Received invalid message format:", JSON.stringify(frame).substring(0, 200));
             return;
           }
-          if (frame.cmd === WsCmd.EVENT_CALLBACK) {
+          if (frame.cmd === WsCmd2.EVENT_CALLBACK) {
             this.handleEventCallback(frame, emitter);
             return;
           }
@@ -22966,7 +22966,7 @@ var require_index_cjs = __commonJS({
        * @param body - 欢迎语消息体（支持文本或模板卡片格式）
        */
       replyWelcome(frame, body) {
-        return this.reply(frame, body, WsCmd.RESPONSE_WELCOME);
+        return this.reply(frame, body, WsCmd2.RESPONSE_WELCOME);
       }
       /**
        * 回复模板卡片消息
@@ -23041,7 +23041,7 @@ var require_index_cjs = __commonJS({
         if (userids && userids.length > 0) {
           body.userids = userids;
         }
-        return this.reply(frame, body, WsCmd.RESPONSE_UPDATE);
+        return this.reply(frame, body, WsCmd2.RESPONSE_UPDATE);
       }
       /**
        * 主动发送消息
@@ -23068,12 +23068,12 @@ var require_index_cjs = __commonJS({
        * ```
        */
       sendMessage(chatid, body) {
-        const reqId = generateReqId(WsCmd.SEND_MSG);
+        const reqId = generateReqId2(WsCmd2.SEND_MSG);
         const fullBody = {
           chatid,
           ...body
         };
-        return this.wsManager.sendReply(reqId, fullBody, WsCmd.SEND_MSG);
+        return this.wsManager.sendReply(reqId, fullBody, WsCmd2.SEND_MSG);
       }
       /**
        * 上传临时素材（三步分片上传）
@@ -23095,8 +23095,8 @@ var require_index_cjs = __commonJS({
         }
         const md5 = crypto.createHash("md5").update(fileBuffer).digest("hex");
         this.logger.info(`Uploading media: type=${type}, filename=${filename}, size=${totalSize}, chunks=${totalChunks}`);
-        const initReqId = generateReqId(WsCmd.UPLOAD_MEDIA_INIT);
-        const initResult = await this.wsManager.sendReply(initReqId, { type, filename, total_size: totalSize, total_chunks: totalChunks, md5 }, WsCmd.UPLOAD_MEDIA_INIT);
+        const initReqId = generateReqId2(WsCmd2.UPLOAD_MEDIA_INIT);
+        const initResult = await this.wsManager.sendReply(initReqId, { type, filename, total_size: totalSize, total_chunks: totalChunks, md5 }, WsCmd2.UPLOAD_MEDIA_INIT);
         const uploadId = initResult.body?.upload_id;
         if (!uploadId) {
           throw new Error(`Upload init failed: no upload_id returned. Response: ${JSON.stringify(initResult)}`);
@@ -23112,8 +23112,8 @@ var require_index_cjs = __commonJS({
           let lastError;
           for (let attempt = 0; attempt <= MAX_CHUNK_RETRIES; attempt++) {
             try {
-              const chunkReqId = generateReqId(WsCmd.UPLOAD_MEDIA_CHUNK);
-              await this.wsManager.sendReply(chunkReqId, { upload_id: uploadId, chunk_index: chunkIndex, base64_data: base64Data }, WsCmd.UPLOAD_MEDIA_CHUNK);
+              const chunkReqId = generateReqId2(WsCmd2.UPLOAD_MEDIA_CHUNK);
+              await this.wsManager.sendReply(chunkReqId, { upload_id: uploadId, chunk_index: chunkIndex, base64_data: base64Data }, WsCmd2.UPLOAD_MEDIA_CHUNK);
               this.logger.debug(`Uploaded chunk ${chunkIndex + 1}/${totalChunks} (${chunk.length} bytes)`);
               return;
             } catch (err) {
@@ -23151,8 +23151,8 @@ var require_index_cjs = __commonJS({
           }
         }
         this.logger.info(`All ${totalChunks} chunks uploaded, finishing...`);
-        const finishReqId = generateReqId(WsCmd.UPLOAD_MEDIA_FINISH);
-        const finishResult = await this.wsManager.sendReply(finishReqId, { upload_id: uploadId }, WsCmd.UPLOAD_MEDIA_FINISH);
+        const finishReqId = generateReqId2(WsCmd2.UPLOAD_MEDIA_FINISH);
+        const finishResult = await this.wsManager.sendReply(finishReqId, { upload_id: uploadId }, WsCmd2.UPLOAD_MEDIA_FINISH);
         const mediaId = finishResult.body?.media_id;
         if (!mediaId) {
           throw new Error(`Upload finish failed: no media_id returned. Response: ${JSON.stringify(finishResult)}`);
@@ -23417,13 +23417,13 @@ var require_index_cjs = __commonJS({
     exports.WSReconnectExhaustedError = WSReconnectExhaustedError;
     exports.WeComApiClient = WeComApiClient;
     exports.WecomCrypto = WecomCrypto;
-    exports.WsCmd = WsCmd;
+    exports.WsCmd = WsCmd2;
     exports.WsConnectionManager = WsConnectionManager;
     exports.decodeEncodingAESKey = decodeEncodingAESKey;
     exports.decryptFile = decryptFile2;
     exports.default = AiBot;
     exports.generateRandomString = generateRandomString;
-    exports.generateReqId = generateReqId;
+    exports.generateReqId = generateReqId2;
     exports.pkcs7Pad = pkcs7Pad;
     exports.pkcs7Unpad = pkcs7Unpad;
   }
@@ -27962,11 +27962,117 @@ var require_lib = __commonJS({
   }
 });
 
+// src/health.mjs
+var import_aibot_node_sdk = __toESM(require_index_cjs(), 1);
+function connectionHealth(log) {
+  let socket, manager, timer, attempt = 0;
+  const pending = /* @__PURE__ */ new Map();
+  function reset() {
+    clearTimeout(timer);
+    attempt = 0;
+    socket = void 0;
+    pending.clear();
+  }
+  function active() {
+    return socket && manager.ws === socket && socket.readyState === 1 && !manager.isManualClose;
+  }
+  function probe() {
+    if (!active()) return;
+    if (attempt === 2) {
+      const stale = socket;
+      reset();
+      log("warn", "sdk.probe.stale");
+      stale.terminate();
+      return;
+    }
+    attempt++;
+    timer = setTimeout(probe, 3e3);
+    timer.unref?.();
+    try {
+      manager.send({ cmd: import_aibot_node_sdk.WsCmd.HEARTBEAT, headers: { req_id: (0, import_aibot_node_sdk.generateReqId)(import_aibot_node_sdk.WsCmd.HEARTBEAT) } });
+      log("info", "sdk.probe.sent", { attempt });
+    } catch {
+      log("warn", "sdk.probe.send_failed", { attempt });
+    }
+  }
+  function warn(message) {
+    if (typeof message !== "string") return;
+    if (message.startsWith("No heartbeat ack received for ")) return log("warn", "sdk.heartbeat.missed");
+    const request = /^Reply ack timeout \(\d+ms\) for reqId: (.+)$/.exec(message)?.[1];
+    if (!request || !active()) return;
+    const item = pending.get(request);
+    if (item) item.late = true;
+    log("warn", "sdk.ack.timeout", { request, ms: item && Date.now() - item.start });
+    if (!attempt) probe();
+  }
+  function received(frame) {
+    const request = frame?.headers?.req_id;
+    const item = pending.get(request);
+    if (!item || !Number.isSafeInteger(frame.errcode) || !active()) return;
+    pending.delete(request);
+    const fields = { request, ms: Date.now() - item.start, code: frame.errcode };
+    const event = item.ping ? "sdk.heartbeat" : item.late ? "sdk.ack.late" : "sdk.ack";
+    log(frame.errcode || item.late ? "warn" : "debug", event, fields);
+    if (attempt) {
+      clearTimeout(timer);
+      log("info", "sdk.probe.responsive", { attempt, ms: fields.ms });
+      attempt = 0;
+    }
+  }
+  function attach(client) {
+    manager = client.wsManager;
+    if (typeof manager?.send !== "function" || typeof manager.handleFrame !== "function") {
+      log("warn", "sdk.probe.unavailable");
+      return;
+    }
+    const { send, handleFrame } = manager;
+    manager.send = function(frame) {
+      const result = send.call(this, frame);
+      const request = frame?.headers?.req_id;
+      if (active() && typeof request === "string") {
+        if (pending.size >= 256) pending.delete(pending.keys().next().value);
+        const ping = frame.cmd === import_aibot_node_sdk.WsCmd.HEARTBEAT;
+        pending.set(request, { start: Date.now(), ping });
+        if (ping) log("debug", "sdk.heartbeat.sent", { request });
+      }
+      return result;
+    };
+    manager.handleFrame = function(frame) {
+      received(frame);
+      return handleFrame.call(this, frame);
+    };
+    client.on("connected", () => manager.ws?.once?.("close", (code) => log("warn", "sdk.closed", { code })));
+    client.on("authenticated", () => {
+      reset();
+      if (typeof manager.ws?.terminate === "function") socket = manager.ws;
+      else log("warn", "sdk.probe.unavailable");
+    });
+    client.on("disconnected", reset);
+    client.on("event.disconnected_event", reset);
+  }
+  return {
+    logger: {
+      info() {
+      },
+      debug() {
+      },
+      warn,
+      error(message) {
+        if (message === "WebSocket error:") log("error", "sdk.transport.error");
+        if (message === "Failed to send heartbeat:") log("warn", "sdk.heartbeat.send_failed");
+        if (message?.startsWith?.("Authentication failed:")) log("error", "sdk.auth.failed");
+      }
+    },
+    attach,
+    reset
+  };
+}
+
 // src/diagnostics.mjs
 import { createHash } from "node:crypto";
 
 // src/video.mjs
-var import_aibot_node_sdk = __toESM(require_index_cjs(), 1);
+var import_aibot_node_sdk2 = __toESM(require_index_cjs(), 1);
 import { lookup } from "node:dns";
 import { get } from "node:https";
 import { BlockList, isIPv4 } from "node:net";
@@ -28083,7 +28189,7 @@ async function downloadVideo(media, request = fetch, report = {}, transport) {
   }
   const raw = Buffer.concat(chunks, size);
   report.stage = "decrypt";
-  const buffer = media.aeskey ? (0, import_aibot_node_sdk.decryptFile)(raw, media.aeskey) : raw;
+  const buffer = media.aeskey ? (0, import_aibot_node_sdk2.decryptFile)(raw, media.aeskey) : raw;
   report.decrypted = !!media.aeskey;
   report.stage = "size";
   if (buffer.length > videoLimit) throw new TooLarge();
@@ -28637,7 +28743,7 @@ async function upload(ws, target, token, name, kind = "image", digest2) {
 var checksum = (buf) => createHash2("sha256").update(buf).digest("hex");
 
 // src/worker.mjs
-var import_aibot_node_sdk2 = __toESM(require_index_cjs(), 1);
+var import_aibot_node_sdk3 = __toESM(require_index_cjs(), 1);
 var import_qrcode = __toESM(require_lib(), 1);
 
 // src/session.mjs
@@ -29319,6 +29425,7 @@ async function activate(orca) {
       log("info", "connection.closed");
       clearInterval(old.timer);
       old.close?.();
+      old.health.reset();
       old.ws.disconnect();
     }
   };
@@ -29339,8 +29446,10 @@ async function activate(orca) {
     const bot = await resolveBot(name);
     if (!secret || !botId || closed) throw Error("\u51ED\u8BC1\u7F3A\u5931");
     disconnect();
-    const ws = new import_aibot_node_sdk2.WSClient({ botId, secret, logger: { info: noop, debug: noop, warn: noop, error: noop } });
-    const current = { ws, name: bot.id, state: "\u6B63\u5728\u8FDE\u63A5" };
+    const health = connectionHealth(log);
+    const ws = new import_aibot_node_sdk3.WSClient({ botId, secret, logger: health.logger });
+    health.attach(ws);
+    const current = { ws, health, name: bot.id, state: "\u6B63\u5728\u8FDE\u63A5" };
     const alive = () => connection === current && !closed;
     connection = current;
     log("info", "connection.start");

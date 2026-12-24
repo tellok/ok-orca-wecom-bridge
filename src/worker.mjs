@@ -1,3 +1,4 @@
+import { connectionHealth } from './health.mjs';
 import { diagnostics } from './diagnostics.mjs';
 import { mediaCache, validLimit, MiB } from './cache.mjs';
 import { installMcp, listen } from './ipc.mjs';
@@ -56,6 +57,7 @@ export default async function activate(orca) {
       log('info', 'connection.closed');
       clearInterval(old.timer);
       old.close?.();
+      old.health.reset();
       old.ws.disconnect();
     }
   };
@@ -77,8 +79,10 @@ export default async function activate(orca) {
     const bot = await resolveBot(name);
     if (!secret || !botId || closed) throw Error('凭证缺失');
     disconnect();
-    const ws = new WSClient({ botId, secret, logger: { info: noop, debug: noop, warn: noop, error: noop } });
-    const current = { ws, name: bot.id, state: '正在连接' };
+    const health = connectionHealth(log);
+    const ws = new WSClient({ botId, secret, logger: health.logger });
+    health.attach(ws);
+    const current = { ws, health, name: bot.id, state: '正在连接' };
     const alive = () => connection === current && !closed;
     connection = current;
     log('info', 'connection.start');
