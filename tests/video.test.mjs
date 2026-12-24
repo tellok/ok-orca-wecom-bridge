@@ -167,3 +167,68 @@ test('同一输入逐项定位直接和引用视频故障并隐藏敏感数据',
   assert.doesNotMatch(JSON.stringify(entries), /private|secret|weixin|这个操作|\.mp4/);
   assert.ok(!JSON.stringify(entries).includes(token));
 });
+
+test('额外视频来源固定已检查的公网地址并解密，拒绝跳转和非公网结果', async () => {
+  const { Readable } = await import('node:stream');
+  const { EventEmitter } = await import('node:events');
+  const key = randomBytes(32);
+  const cipher = createCipheriv('aes-256-cbc', key, key.subarray(0, 16));
+  const encrypted = Buffer.concat([cipher.update(mp4), cipher.final()]);
+  const media = { url: 'https://cdn.example/video?private=abc', aeskey: key.toString('base64').replace(/=$/, '') };
+  let rows = [{ address: '1.1.1.1' }],
+    status = 200,
+    connections = 0;
+  const transport = {
+    resolve(host, opts, done) {
+      assert.equal(host, 'cdn.example');
+      assert.deepEqual(opts, { family: 4, all: true });
+      done(null, rows);
+    },
+    connect(target, opts, accept) {
+      assert.equal(target, media.url);
+      assert.equal(opts.agent, false);
+      assert.equal(opts.rejectUnauthorized, true);
+      const req = new EventEmitter();
+      opts.lookup(new URL(target).hostname, {}, (error, address, family) => {
+        if (error) return queueMicrotask(() => req.emit('error', error));
+        assert.equal(address, '1.1.1.1');
+        assert.equal(family, 4);
+        connections++;
+        const res = Readable.from([encrypted]);
+        res.statusCode = status;
+        res.headers = { location: 'https://localhost/' };
+        accept(res);
+      });
+      return req;
+    },
+  };
+  const trace = { quoted: true };
+  const run = () => downloadVideo(media, assert.fail, trace, transport);
+  assert.deepEqual((await run()).buffer, mp4);
+  assert.equal(trace.publicCdn, true);
+  status = 302;
+  await assert.rejects(run(), /下载失败/);
+  assert.equal(trace.status, 302);
+  for (const address of ['127.0.0.1', '169.254.169.254', '192.168.1.1', '100.64.0.1', '::1', '198.18.1.1']) {
+    rows = [rows[0], { address }];
+    await assert.rejects(run(), /异常媒体地址/);
+    assert.equal(trace.stage, 'blocked_address');
+  }
+  assert.equal(connections, 2);
+});
+
+test('额外来源不接受图片、缺失或畸形密钥和不安全视频地址', async () => {
+  const url = 'https://cdn.example/file';
+  assert.throws(() => mediaUrl(url));
+  for (const aeskey of [undefined, 'bad'])
+    await assert.rejects(downloadVideo({ url, aeskey }, assert.fail), /异常媒体来源/);
+  const aeskey = randomBytes(32).toString('base64');
+  for (const target of [
+    'https://127.1',
+    'https://[::1]',
+    'https://user@cdn.example',
+    'https://cdn.example:8080',
+    'http://cdn.example',
+  ])
+    await assert.rejects(downloadVideo({ url: target, aeskey }, assert.fail), /异常媒体来源/);
+});

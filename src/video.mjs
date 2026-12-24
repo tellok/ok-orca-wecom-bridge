@@ -1,3 +1,7 @@
+import { lookup } from 'node:dns';
+import { get } from 'node:https';
+import { BlockList, isIPv4 } from 'node:net';
+import { Readable } from 'node:stream';
 import { decryptFile } from '@wecom/aibot-node-sdk';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
@@ -7,25 +11,101 @@ import { join, dirname, basename } from 'node:path';
 const run = promisify(execFile);
 export const videoLimit = 100 * 1024 * 1024;
 export const domains = Object.freeze(['qq.com', 'weixin.work', 'wecom.work', 'qpic.cn']);
-export function mediaUrl(raw, report = {}) {
+function source(raw, report, key) {
   report.stage = report.hasVideo === false ? 'missing_video' : !raw ? 'missing_url' : 'invalid_url';
   const url = new URL(raw);
   report.host = url.hostname;
   report.domain = domains.find((d) => url.hostname === d || url.hostname.endsWith('.' + d));
   report.allowed = !!report.domain;
   report.stage = !report.allowed ? 'blocked_domain' : 'unsafe_url';
-  if (!report.allowed || url.protocol !== 'https:' || url.username || url.password || url.port)
-    throw Error('异常媒体来源');
+  if (!report.allowed) {
+    if (
+      typeof key !== 'string' ||
+      !/^[A-Za-z0-9+/]{43}=?$/.test(key) ||
+      !/^(?:[a-z0-9-]+\.)+[a-z]{2,63}$/.test(url.hostname) ||
+      /\.(?:localhost|local|internal|invalid)$/.test(url.hostname)
+    )
+      throw Error('异常媒体来源');
+    report.publicCdn = true;
+    report.stage = 'unsafe_url';
+  }
+  if (url.protocol !== 'https:' || url.username || url.password || url.port) throw Error('异常媒体来源');
   report.stage = 'network';
   return url.href;
 }
-export class TooLarge extends Error {}
-export async function downloadVideo(media, request = fetch, report = {}) {
-  // Limit the ciphertext before buffering it. The SDK strips up to 32 padding bytes.
-  const response = await request(mediaUrl(media?.url, report), {
-    signal: AbortSignal.timeout(90000),
-    redirect: 'error',
+export function mediaUrl(raw, report = {}) {
+  return source(raw, report);
+}
+
+const special = new BlockList();
+for (const range of [
+  '0.0.0.0/8',
+  '10.0.0.0/8',
+  '100.64.0.0/10',
+  '127.0.0.0/8',
+  '169.254.0.0/16',
+  '172.16.0.0/12',
+  '192.0.0.0/24',
+  '192.0.2.0/24',
+  '192.88.99.0/24',
+  '192.168.0.0/16',
+  '198.18.0.0/15',
+  '198.51.100.0/24',
+  '203.0.113.0/24',
+  '224.0.0.0/4',
+  '240.0.0.0/4',
+]) {
+  const [address, prefix] = range.split('/');
+  special.addSubnet(address, Number(prefix));
+}
+
+// Resolve inside the socket lookup so there is no second resolution between checking and connecting.
+function publicVideo(url, signal, report, { resolve = lookup, connect = get } = {}) {
+  return new Promise((accept, reject) => {
+    report.stage = 'dns';
+    connect(
+      url,
+      {
+        signal,
+        agent: false,
+        family: 4,
+        rejectUnauthorized: true,
+        lookup(host, options, done) {
+          resolve(host, { family: 4, all: true }, (error, rows) => {
+            if (error) return done(error);
+            if (!rows.length || rows.some(({ address }) => !isIPv4(address) || special.check(address))) {
+              report.stage = 'blocked_address';
+              return done(Error('异常媒体地址'));
+            }
+            report.stage = 'network';
+            done(null, rows[0].address, 4);
+          });
+        },
+      },
+      (res) => {
+        const status = res.statusCode;
+        const ok = status >= 200 && status < 300;
+        if (!ok) res.destroy();
+        accept({
+          status,
+          ok,
+          headers: { get: (name) => res.headers[name] },
+          body: ok
+            ? Readable.toWeb(res, { strategy: { highWaterMark: 65536, size: (chunk) => chunk.byteLength } })
+            : null,
+        });
+      },
+    ).once('error', (error) => reject(signal.aborted ? signal.reason : error));
   });
+}
+export class TooLarge extends Error {}
+export async function downloadVideo(media, request = fetch, report = {}, transport) {
+  // Limit the ciphertext before buffering it. The SDK strips up to 32 padding bytes.
+  const url = source(media?.url, report, media?.aeskey);
+  const signal = AbortSignal.timeout(90000);
+  const response = !report.allowed
+    ? await publicVideo(url, signal, report, transport)
+    : await request(url, { signal, redirect: 'error' });
   report.status = response.status;
   report.received = 0;
   report.stage = response.ok ? 'body' : 'http';

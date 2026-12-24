@@ -53,7 +53,7 @@ Orca 外层条目提供时间及宿主等级。插件写入的消息中另有 `l
 开启 `debug` 后按 `trace` 和附件序号 `item` 查找同一视频，`quoted=true` 表示引用。诊断仅覆盖实际收到的视频项。
 
 - `media.start` 的 `hasVideo`、`hasUrl`、`hasKey` 表示视频字段、地址和密钥是否存在。
-- `media.failed` 的 `stage` 区分缺视频字段（`missing_video`）、缺地址（`missing_url`）、地址无效（`invalid_url`）、域名拒绝（`blocked_domain`）、协议或凭据等不合规（`unsafe_url`）。`host` 为主机名摘要，`domain` 仅显示匹配的预设后缀，`allowed` 仅表示域名匹配。
+- `media.failed` 的 `stage` 区分缺视频字段（`missing_video`）、缺地址（`missing_url`）、地址无效（`invalid_url`）、域名拒绝（`blocked_domain`）、协议或凭据等不合规（`unsafe_url`）。`host` 为主机名摘要，`domain` 仅显示匹配的预设后缀，`allowed` 仅表示域名匹配。额外来源以 `publicCdn=true` 标记，`dns` 表示解析失败，`blocked_address` 表示地址检查未通过。
 - 下载阶段包括 `network`、`http` 和 `body`。查看超时标记 `timeout`、响应码 `status` 和已读取字节数 `received`。后续失败可定位到 `decrypt`（解密）、`container`（格式识别）或 `store`（保存）。超限和缓存不足分别查 `media.large`、`media.full`。
 - `media.saved` 表示原件已保存，`decrypted=false` 表示无密钥而跳过解密，`container` 为识别格式。`media.preview` 的 `frames` 表示可用帧数，`stage` 区分工具缺失、探测失败、流无效、抽帧失败、帧数据异常、写入失败和完成（依次为 `tools_missing`、`ffprobe`、`invalid_stream`、`ffmpeg`、`frames_invalid`、`frame_write`、`ready`）。
 
@@ -61,6 +61,7 @@ Orca 外层条目提供时间及宿主等级。插件写入的消息中另有 `l
 
 在群内引用一条文字、图片或视频消息并 @ 机器人，或在私聊中直接发送视频。插件将当前问题和引用内容分开标注，交给同一个 Orca 会话。仅能读取企微实际推送的内容，无法凭消息占位符或群历史找回附件。[企业微信官方插件的引用解析](https://github.com/WecomTeam/wecom-openclaw-plugin/blob/main/src/message-parser.ts) 同样使用 quote.video。
 
+- 仅当企微视频字段带有符合 32 字节密钥格式的 aeskey 时，才允许预设域名外的 HTTPS 下载。信任企微提供的媒体地址，密钥格式不证明域名归属，公网服务器可见出口 IP。仅用默认端口，检查全部 IPv4 结果并固定一个公网地址，不跟随跳转。纯 IPv6 或解析到内网的环境可能失败。图片和正文链接不适用。
 - 直接视频和引用视频分别下载，使用各自的 aeskey 通过企业微信 SDK 解密。插件限制单个视频 100 MiB、下载超时 90 秒。支持常见 MP4、MOV、AVI、WebM 容器，实际播放和分析还取决于编码与本机工具。链接缺失、超时或格式不支持时保留原问题，并提示模型说明缺失情况。
 - 原视频和图片保存在本机每次输入独立的 `~/.orca/wecom-bridge/<随机标识>/` 目录。若本机已安装 FFmpeg 和 FFprobe，插件尝试在本地提取最多 6 张按时间排序的画面供模型参考。预览不包含声音，抽帧失败仍保留原件。视频理解需要 Bot 具备本机文件访问和相应的媒体分析能力。
 - 本功能仅接收视频，不主动回发视频。输入与待发送成品目录分离。附件和预览按下述缓存策略管理。
