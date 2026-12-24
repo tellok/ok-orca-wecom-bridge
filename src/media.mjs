@@ -1,3 +1,4 @@
+import { CacheFull } from './cache.mjs';
 import { downloadVideo, mediaUrl, previews, TooLarge } from './video.mjs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
@@ -18,9 +19,11 @@ function format(buf) {
   if (buf.toString('ascii', 8, 12) === 'WEBP') return 'webp';
   throw Error('未知图片');
 }
-export async function prompt(ws, b, token, { video = downloadVideo, preview = previews } = {}) {
+export async function prompt(ws, b, token, { video = downloadVideo, preview = previews, cache } = {}) {
   const out = folder(token);
   await mkdir(out, { recursive: true, mode: 0o700 });
+  const store = (path, data) =>
+    cache ? cache.write(token, path, data) : writeFile(path, data, { mode: 0o600, flag: 'wx' });
   const lines = [
     '[wecom:' +
       token +
@@ -52,15 +55,19 @@ export async function prompt(ws, b, token, { video = downloadVideo, preview = pr
           const url = mediaUrl(media?.url);
           const { buffer, ext } = type === 'video' ? await video(media) : await ws.downloadFile(url, media.aeskey);
           const path = join(base, token, ++i + '.' + (type === 'video' ? ext : format(buffer)));
-          await writeFile(path, buffer, { mode: 0o600, flag: 'wx' });
+          await store(path, buffer);
           if (type === 'image') {
             lines.push('请读取图片 ' + path);
             continue;
           }
           lines.push('视频原件 ' + path + '。请按本次问题分析，不能读取时如实说明。');
-          const frames = await preview(path).catch(() => []);
+          const frames = await preview(path, store).catch(() => []);
           if (frames.length) lines.push('按时间顺序抽取的部分画面，不含音频，不能代表视频全部内容：', ...frames);
         } catch (error) {
+          if (error instanceof CacheFull) {
+            lines.push(title + '未缓存，剩余缓存空间不足。请告知用户稍后重发或提高插件缓存上限，不要猜测内容。');
+            continue;
+          }
           lines.push(
             title +
               (error instanceof TooLarge ? '超过 100 MiB 上限' : '未能读取') +

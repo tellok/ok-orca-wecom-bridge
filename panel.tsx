@@ -1,4 +1,6 @@
 import { atom, read, set, Stack, Text, Select, Button, Input, Image, plugin } from 'orca';
+const cacheLimit = atom(''),
+  usage = atom('刷新状态可查看缓存用量');
 const name = atom(''),
   botId = atom(''),
   secret = atom(''),
@@ -16,15 +18,19 @@ async function request(action: string, delivered = false) {
   set(busy, true);
   try {
     const arg =
-      action === 'resolve'
-        ? { key: read(selected), delivered }
-        : action === 'rename'
-          ? { group: read(group), alias: read(alias) }
-          : action === 'bind'
-            ? { name: read(name), botId: read(botId), secret: read(secret) }
-            : read(name);
+      action === 'cache'
+        ? Number(read(cacheLimit))
+        : action === 'resolve'
+          ? { key: read(selected), delivered }
+          : action === 'rename'
+            ? { group: read(group), alias: read(alias) }
+            : action === 'bind'
+              ? { name: read(name), botId: read(botId), secret: read(secret) }
+              : read(name);
     const response = await plugin.request(action, arg);
     if (!response || typeof response !== 'object') throw Error();
+    if ('usage' in response && typeof response.usage === 'string') set(usage, response.usage);
+    if ('limit' in response && typeof response.limit === 'number') set(cacheLimit, String(response.limit));
     if ('pending' in response && Array.isArray(response.pending)) {
       set(
         pending,
@@ -106,6 +112,12 @@ export default function Panel() {
         </Stack>
       ) : null}
       <Button onPress={() => request('retry')}>重试待发送消息</Button>
+      <Text>{read(usage)}</Text>
+      <Input label="媒体缓存上限（MiB）" value={read(cacheLimit)} onChange={(v) => set(cacheLimit, v)} />
+      <Text>调低上限会立即清理最近最少使用的已完成附件。处理中和待发送的文件会保留。</Text>
+      <Button disabled={!read(cacheLimit) || read(busy)} onPress={() => request('cache')}>
+        应用缓存上限
+      </Button>
       <Button onPress={() => request('stop')}>断开并清除凭证</Button>
     </Stack>
   );

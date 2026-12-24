@@ -25,6 +25,7 @@ export function bridge({
   account,
   ws,
   storage,
+  cache,
   ensure = ensureRoom,
   send = sendNow,
   read = history,
@@ -77,7 +78,8 @@ export function bridge({
       );
       ack.unref?.();
       try {
-        const text = await prepare(ws, b, job.token);
+        cache?.pin(job.token);
+        const text = await prepare(ws, b, job.token, { cache });
         await ensure(bot, r);
         if (!alive()) throw Error('已断开');
         r.group = b.chattype === 'group';
@@ -90,6 +92,7 @@ export function bridge({
         await save(r);
       } catch (e) {
         clearTimeout(ack);
+        if (cache && !r.jobs.includes(job)) await cache.release([job.token]).catch(() => {});
         errors.set(key, '输入未确认，请检查 Orca 与媒体权限');
         if (alive()) await post(ws, r.target, '暂时无法确认输入，请检查企微会话桥面板。').catch(() => {});
         throw e;
@@ -237,6 +240,7 @@ export function bridge({
         Object.assign(r, next);
         if (!r.jobs.length) active.delete(r.key);
         errors.delete(r.key);
+        if (cache) await cache.release(done.map((j) => j.token)).catch(() => errors.set(r.key, '缓存清理失败'));
       });
     } catch {
       r.retry = Date.now() + Math.min(60000, 1000 * 2 ** Math.min(6, r.failures || 0));

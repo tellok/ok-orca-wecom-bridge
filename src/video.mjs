@@ -1,7 +1,7 @@
 import { decryptFile } from '@wecom/aibot-node-sdk';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { access, readdir } from 'node:fs/promises';
+import { access, writeFile } from 'node:fs/promises';
 import { join, dirname, basename } from 'node:path';
 
 const run = promisify(execFile);
@@ -50,7 +50,7 @@ function videoFormat(buf) {
   if (buf.length > 12 && buf.readUInt32BE(0) === 0x1a45dfa3 && buf.subarray(0, 256).includes('webm')) return 'webm';
   throw Error('无法识别视频容器');
 }
-export async function previews(path) {
+export async function previews(path, store = (path, data) => writeFile(path, data, { mode: 0o600, flag: 'wx' })) {
   const dir = dirname(path),
     prefix = basename(path) + '-frame-';
   const options = { timeout: 15000, maxBuffer: 128 * 1024, killSignal: 'SIGKILL' };
@@ -71,7 +71,7 @@ export async function previews(path) {
       stream = info.streams?.[0],
       seconds = Number(info.format?.duration);
     if (!stream || !(seconds > 0 && seconds <= 86400) || !(stream.width * stream.height <= 33554432)) return [];
-    await run(
+    const { stdout: pngs } = await run(
       join(bin, 'ffmpeg'),
       [
         '-nostdin',
@@ -91,15 +91,39 @@ export async function previews(path) {
         '6',
         '-threads',
         '1',
-        '-n',
-        join(dir, prefix + '%02d.jpg'),
+        '-c:v',
+        'png',
+        '-f',
+        'image2pipe',
+        'pipe:1',
       ],
-      options,
+      { ...options, encoding: 'buffer', maxBuffer: 12 * 1024 * 1024 },
     );
-    return (await readdir(dir))
-      .filter((n) => n.startsWith(prefix) && n.endsWith('.jpg'))
-      .sort()
-      .map((n) => join(dir, n));
+    // Split complete PNGs in memory so the cache can admit each frame before disk I/O.
+    const frames = [];
+    let start = 0;
+    while (start < pngs.length && frames.length < 6) {
+      if (pngs.subarray(start, start + 8).toString('hex') !== '89504e470d0a1a0a') break;
+      let end = start + 8;
+      while (end + 12 <= pngs.length) {
+        const final = pngs.toString('ascii', end + 4, end + 8) === 'IEND';
+        end += 12 + pngs.readUInt32BE(end);
+        if (end > pngs.length) return frames;
+        if (final) {
+          const name = join(dir, prefix + String(frames.length + 1).padStart(2, '0') + '.png');
+          try {
+            await store(name, pngs.subarray(start, end));
+          } catch {
+            return frames;
+          }
+          frames.push(name);
+          start = end;
+          break;
+        }
+      }
+      if (start !== end) return frames;
+    }
+    return frames;
   }
   return [];
 }

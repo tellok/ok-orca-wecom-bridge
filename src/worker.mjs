@@ -1,3 +1,4 @@
+import { mediaCache, validLimit, MiB } from './cache.mjs';
 import { listen } from './ipc.mjs';
 import { copyFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -21,6 +22,14 @@ export default async function activate(orca) {
     qr,
     warning = '',
     closed = false;
+  const cache = await mediaCache(base, orca.storage);
+  const sweep = setInterval(
+    () =>
+      cache.sweep().catch(() => {
+        warning = '缓存清理失败，请检查目录权限';
+      }),
+    60000,
+  );
   const handle = (key, fn) =>
     orca.panels.handle(key, async (arg) => {
       try {
@@ -44,6 +53,7 @@ export default async function activate(orca) {
   });
   stop = () => {
     subscription?.dispose();
+    clearInterval(sweep);
 
     closed = true;
     disconnect();
@@ -57,7 +67,7 @@ export default async function activate(orca) {
     const current = { ws, name: bot.id, state: '正在连接' };
     const alive = () => connection === current && !closed;
     connection = current;
-    const router = bridge({ bot, account: botId, ws, storage: orca.storage, alive });
+    const router = bridge({ bot, account: botId, ws, storage: orca.storage, cache, alive });
     current.router = router;
     await router.restore();
     try {
@@ -131,7 +141,26 @@ export default async function activate(orca) {
     await connection.router.resolve(key, delivered);
     return { message: '已记录，刷新查看投递状态。', pending: connection.router.unknown() };
   });
+  function summary({ bytes, limit, protectedBytes }) {
+    return {
+      limit,
+      usage:
+        '媒体缓存 ' +
+        (bytes / MiB).toFixed(1) +
+        ' / ' +
+        limit +
+        ' MiB · 使用中 ' +
+        (protectedBytes / MiB).toFixed(1) +
+        ' MiB' +
+        (bytes > limit * MiB ? '，任务结束后继续清理' : ''),
+    };
+  }
+  handle('cache', async (value) => {
+    if (!validLimit(value)) return { error: '缓存上限请输入 1 至 102400 的整数，单位 MiB。' };
+    return { ...summary(await cache.resize(value)), message: '已应用缓存上限。' };
+  });
   handle('status', async () => ({
+    ...summary(await cache.stats()),
     pending: connection?.router.unknown() || [],
     groups: (await connection?.router.groups()) || [],
     message: [connection?.state || '未连接', warning, ...(connection?.router.status() || [])]
