@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "publisher": "tellok",
   "id": "wecom-bridge",
-  "name": "企微会话桥",
+  "name": "Orca WeCom Bridge",
   "license": "MIT",
   "version": "0.3.0",
   "description": "企业微信与 Orca Bot 的独立会话、即时插入、图片收发、视频接收与引用解析",
@@ -16,7 +16,7 @@
     "panels": [
       {
         "id": "wecom-bridge",
-        "title": "企微会话桥",
+        "title": "Orca WeCom Bridge",
         "icon": "bot",
         "entry": "panel.tsx",
         "ui": "components"

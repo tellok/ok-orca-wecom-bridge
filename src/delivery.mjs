@@ -94,7 +94,7 @@ export function bridge({
         clearTimeout(ack);
         if (cache && !r.jobs.includes(job)) await cache.release([job.token]).catch(() => {});
         errors.set(key, '输入未确认，请检查 Orca 与媒体权限');
-        if (alive()) await post(ws, r.target, '暂时无法确认输入，请检查企微会话桥面板。').catch(() => {});
+        if (alive()) await post(ws, r.target, '暂时无法确认输入，请检查「Orca WeCom Bridge」面板。').catch(() => {});
         throw e;
       }
     });

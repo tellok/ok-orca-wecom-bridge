@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import manifest from '../orca-plugin.json' with { type: 'json' };
 import { route, outputs, sendNow, ensureRoom } from '../src/session.mjs';
 import { bridge, split } from '../src/delivery.mjs';
 import { parts, prompt, folder, images, upload } from '../src/media.mjs';
@@ -30,7 +31,7 @@ function rig() {
     rows = [];
   let launches = 0,
     failed = false;
-  const start = () =>
+  const start = (overrides = {}) =>
     bridge({
       bot,
       account: 'a',
@@ -51,6 +52,7 @@ function rig() {
       read: async () => rows,
       files: async () => [],
       prepare: async (w, b, t) => '[wecom:' + t + '] ' + b.msgid,
+      ...overrides,
     });
   return {
     start,
@@ -62,6 +64,22 @@ function rig() {
     },
   };
 }
+test('插件和侧栏使用英文名并保留原标识', () => {
+  assert.equal(manifest.name, 'Orca WeCom Bridge');
+  assert.equal(`${manifest.publisher}.${manifest.id}`, 'tellok.wecom-bridge');
+  const panel = manifest.contributes.panels.find((item) => item.id === 'wecom-bridge');
+  assert.equal(panel?.title, manifest.name);
+});
+test('输入未确认时提示检查英文名面板', async () => {
+  const { start, sent } = rig();
+  const r = start({
+    send: async () => {
+      throw Error('发送失败');
+    },
+  });
+  await assert.rejects(r.receive(body), /发送失败/);
+  assert.deepEqual(sent, [[body.chatid, '暂时无法确认输入，请检查「Orca WeCom Bridge」面板。']]);
+});
 test('并发首条、重复回调和进行中插入都复用同一会话', async () => {
   const { start, calls } = rig(),
     r = start();

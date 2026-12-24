@@ -28620,7 +28620,7 @@ function bridge({
         if (cache && !r.jobs.includes(job)) await cache.release([job.token]).catch(() => {
         });
         errors.set(key2, "\u8F93\u5165\u672A\u786E\u8BA4\uFF0C\u8BF7\u68C0\u67E5 Orca \u4E0E\u5A92\u4F53\u6743\u9650");
-        if (alive()) await post(ws, r.target, "\u6682\u65F6\u65E0\u6CD5\u786E\u8BA4\u8F93\u5165\uFF0C\u8BF7\u68C0\u67E5\u4F01\u5FAE\u4F1A\u8BDD\u6865\u9762\u677F\u3002").catch(() => {
+        if (alive()) await post(ws, r.target, "\u6682\u65F6\u65E0\u6CD5\u786E\u8BA4\u8F93\u5165\uFF0C\u8BF7\u68C0\u67E5\u300COrca WeCom Bridge\u300D\u9762\u677F\u3002").catch(() => {
         });
         throw e;
       }
