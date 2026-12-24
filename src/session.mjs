@@ -165,6 +165,7 @@ export function outputs(rows, tokens) {
   for (const row of rows) {
     const turn = turns.get(row.parent);
     if (!turn || row.role !== 'assistant' || row.kind !== 'message' || !row.text.trim()) continue;
+    if (row.text.trim() === 'Viewed image') continue;
     // A later item seals earlier prose. Never publish an in-progress tail.
     if (turn.state === 'completed' || tails.get(turn.id) > row.ordinal) result.push({ ...row, token: turn.token });
   }

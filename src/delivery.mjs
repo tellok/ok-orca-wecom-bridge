@@ -49,17 +49,34 @@ export function bridge({
     return next;
   }
   const save = async (r) => storage.set(prefix + r.key, structuredClone(r));
+  const ready = (item) => !item.unknown && !item.inFlight;
+  const choice = (r, item) => r.key + ':' + hash(item.id, item.attempts);
+  async function cleanup(r, tokens) {
+    if (!r.jobs.length && !r.outbox?.length) active.delete(r.key);
+    const free = tokens.filter(
+      (token) => token && !r.jobs.some((j) => j.token === token) && !r.outbox?.some((i) => i.token === token),
+    );
+    if (cache && free.length) await cache.release(free).catch(() => errors.set(r.key, '缓存清理失败'));
+  }
   async function restore() {
     for (const key of await storage.keys())
       if (key.startsWith(prefix)) {
         const r = await storage.get(key);
-        if (r.jobs.length) {
-          if (r.outbox?.[0]?.inFlight) r.unknown = true;
-          log(r.unknown ? 'warn' : 'info', r.unknown ? 'outbox.unknown' : 'room.restored', {
+        if (r.jobs.length || r.outbox?.length) {
+          for (const item of r.outbox || []) {
+            if (item.inFlight || (r.unknown && item === r.outbox[0])) {
+              item.unknown = true;
+              item.inFlight = false;
+              log('warn', 'outbox.unknown', { room: r.key, token: item.token, attempt: item.attempts });
+            }
+          }
+          delete r.unknown;
+          log('info', 'room.restored', {
             room: r.key,
             pending: r.jobs.length,
           });
           r.retry = 0;
+          await save(r);
           active.set(r.key, r);
         }
       }
@@ -146,7 +163,8 @@ export function bridge({
   }
   async function drain(r) {
     while (r.outbox?.length) {
-      const item = r.outbox[0];
+      const item = r.outbox.find(ready);
+      if (!item) break;
       if (!alive()) throw Error('连接已失效');
       item.attempts = (item.attempts || 0) + 1;
       item.lastAttempt = Date.now();
@@ -163,20 +181,24 @@ export function bridge({
         if (item.text) await post(ws, r.target, item.text);
         else await upload(ws, r.target, item.token, item.name, item.kind, item.digest);
       } catch (e) {
-        if (/ack timeout|cancelled|ECONNRESET|socket hang up/i.test(e?.message || '')) r.unknown = true;
-        else item.inFlight = false;
-        log('error', r.unknown ? 'outbox.unknown' : 'outbox.failed', {
+        item.inFlight = false;
+        item.unknown = /ack timeout|cancelled|ECONNRESET|socket hang up/i.test(e?.message || '');
+        log('error', item.unknown ? 'outbox.unknown' : 'outbox.failed', {
           ...trace,
           code: e?.code,
           ms: Date.now() - item.lastAttempt,
         });
-        throw e;
+        if (!item.unknown) throw e;
+        await save(r);
+        log('warn', 'delivery.paused', trace);
+        continue;
       }
       log('info', 'outbox.sent', { ...trace, ms: Date.now() - item.lastAttempt });
-      r.sent.push(item.id);
-      r.outbox.shift();
+      if (r.jobs.length) r.sent.push(item.id);
+      r.outbox.splice(r.outbox.indexOf(item), 1);
       for (const j of r.jobs) j.notified = true;
       await save(r);
+      await cleanup(r, [item.token]);
     }
   }
   async function accept({ kind, token, text, name }) {
@@ -208,13 +230,23 @@ export function bridge({
     });
   }
   async function tick(r) {
-    if (r.unknown || polling.has(r.key) || !alive() || r.retry > Date.now() || locks.has(r.key) || !r.jobs.length)
+    if (
+      polling.has(r.key) ||
+      !alive() ||
+      r.retry > Date.now() ||
+      locks.has(r.key) ||
+      (!r.jobs.length && !r.outbox?.some(ready))
+    )
       return;
     polling.add(r.key);
     let stage = 'flush';
     try {
       const jobs = [...r.jobs];
       await drain(r);
+      if (!jobs.length) {
+        errors.delete(r.key);
+        return;
+      }
       const trace = { room: r.key, token: jobs[0].token, pending: jobs.length };
       stage = 'history';
       const rows = await read(r.id, r.after, jobs, undefined, undefined, (event) => log('debug', event, trace));
@@ -259,7 +291,7 @@ export function bridge({
       for (const job of settled) {
         for (const name of await files(job.token)) {
           const id = job.token + name;
-          if (!r.sent.includes(id))
+          if (!r.sent.includes(id) && !r.outbox?.some((item) => item.id === id))
             batch.push({
               id,
               kind: 'image',
@@ -291,7 +323,7 @@ export function bridge({
         return;
       }
       await serial(r.key, async () => {
-        if (r.outbox?.length || !done.length) return;
+        if (r.outbox?.some(ready) || !done.length) return;
         const next = { ...r, jobs: r.jobs.filter((j) => !done.includes(j)), retry: 0, failures: 0 };
         if (!next.jobs.length) {
           delete next.after;
@@ -301,21 +333,23 @@ export function bridge({
         Object.assign(r, next);
         for (const job of done)
           log('info', 'input.finished', { room: r.key, token: job.token, ms: Date.now() - job.start });
-        if (!r.jobs.length) active.delete(r.key);
         errors.delete(r.key);
-        if (cache) await cache.release(done.map((j) => j.token)).catch(() => errors.set(r.key, '缓存清理失败'));
+        await cleanup(
+          r,
+          done.map((j) => j.token),
+        );
       });
     } catch (error) {
       log('warn', 'delivery.failed.' + stage, { room: r.key, token: r.jobs[0]?.token, code: error?.code });
       r.retry = Date.now() + Math.min(60000, 1000 * 2 ** Math.min(6, r.failures || 0));
       r.failures = (r.failures || 0) + 1;
-      log('warn', r.unknown ? 'delivery.paused' : 'delivery.retry', {
+      log('warn', 'delivery.retry', {
         room: r.key,
         token: r.jobs[0]?.token,
         attempt: r.failures,
         delay: r.retry - Date.now(),
       });
-      errors.set(r.key, r.unknown ? '回执不明，请核实后处理' : '读取或回传失败，自动重试中');
+      errors.set(r.key, '读取或回传失败，自动重试中');
       await save(r).catch(() => {});
     } finally {
       polling.delete(r.key);
@@ -347,26 +381,44 @@ export function bridge({
   return {
     accept,
     unknown: () =>
-      [...active.values()]
-        .filter((r) => r.unknown)
-        .map((r) => ({ value: r.key, label: r.title + ' · ' + r.outbox[0].id.slice(0, 6) })),
-    resolve: async (key, delivered) =>
-      serial(key, async () => {
+      [...active.values()].flatMap((r) =>
+        (r.outbox || [])
+          .filter((item) => item.unknown)
+          .map((item) => {
+            const value = choice(r, item);
+            const type = item.text ? '文字' : item.kind === 'image' ? '图片' : '文件';
+            return {
+              value,
+              label: [r.title, type, new Date(item.lastAttempt || item.time).toLocaleString(), value.slice(-8)].join(
+                ' · ',
+              ),
+            };
+          }),
+      ),
+    resolve: async (value, delivered) => {
+      const key = value.split(':')[0];
+      return serial(key, async () => {
         const r = active.get(key);
-        if (!r?.unknown || polling.has(key) || typeof delivered !== 'boolean') throw Error();
+        const index = r?.outbox?.findIndex((item) => item.unknown && choice(r, item) === value);
+        if (!(index >= 0) || polling.has(key) || typeof delivered !== 'boolean') throw Error();
         const next = structuredClone(r);
-        if (delivered) next.sent.push(next.outbox.shift().id);
-        else next.outbox[0].inFlight = false;
-        next.retry = 0;
-        next.unknown = false;
+        const item = next.outbox[index];
+        if (delivered) {
+          next.outbox.splice(index, 1);
+          if (next.jobs.length) next.sent.push(item.id);
+        } else {
+          item.unknown = false;
+          next.retry = 0;
+        }
         await save(next);
         Object.assign(r, next);
-        errors.delete(key);
-      }),
+        await cleanup(r, [item.token]);
+      });
+    },
     event: async ({ sessionId }) => {
       if (sessionId) await Promise.all([...active.values()].filter((r) => r.id === sessionId).map(tick));
     },
-    flush: () => Promise.all([...active.values()].filter((r) => r.outbox?.length).map(tick)),
+    flush: () => Promise.all([...active.values()].filter((r) => r.outbox?.some(ready)).map(tick)),
     groups,
     rename,
     receive,
@@ -380,9 +432,11 @@ export function bridge({
         (k) =>
           (active.get(k)?.title || k.slice(0, 8)) +
           ' ' +
-          (active.get(k)?.unknown ? '回执不明，请核实后处理' : errors.get(k) || '处理中') +
+          (errors.get(k) || (active.get(k)?.jobs.length ? '处理中' : '待处理')) +
+          ' · 回执不明 ' +
+          (active.get(k)?.outbox?.filter((item) => item.unknown).length || 0) +
           ' · 待发 ' +
-          (active.get(k)?.outbox?.length || 0),
+          (active.get(k)?.outbox?.filter(ready).length || 0),
       ),
   };
 }

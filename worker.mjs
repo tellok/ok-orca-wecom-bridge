@@ -28770,6 +28770,7 @@ function outputs(rows, tokens) {
   for (const row of rows) {
     const turn = turns.get(row.parent);
     if (!turn || row.role !== "assistant" || row.kind !== "message" || !row.text.trim()) continue;
+    if (row.text.trim() === "Viewed image") continue;
     if (turn.state === "completed" || tails.get(turn.id) > row.ordinal) result.push({ ...row, token: turn.token });
   }
   return { result, turns: [...turns.values()], waiting: new Set([...pending.values()].map((t) => t.token)) };
@@ -28904,17 +28905,34 @@ function bridge({
     return next;
   }
   const save = async (r) => storage.set(prefix + r.key, structuredClone(r));
+  const ready = (item) => !item.unknown && !item.inFlight;
+  const choice = (r, item) => r.key + ":" + hash(item.id, item.attempts);
+  async function cleanup(r, tokens) {
+    if (!r.jobs.length && !r.outbox?.length) active.delete(r.key);
+    const free = tokens.filter(
+      (token) => token && !r.jobs.some((j) => j.token === token) && !r.outbox?.some((i) => i.token === token)
+    );
+    if (cache && free.length) await cache.release(free).catch(() => errors.set(r.key, "\u7F13\u5B58\u6E05\u7406\u5931\u8D25"));
+  }
   async function restore() {
     for (const key2 of await storage.keys())
       if (key2.startsWith(prefix)) {
         const r = await storage.get(key2);
-        if (r.jobs.length) {
-          if (r.outbox?.[0]?.inFlight) r.unknown = true;
-          log(r.unknown ? "warn" : "info", r.unknown ? "outbox.unknown" : "room.restored", {
+        if (r.jobs.length || r.outbox?.length) {
+          for (const item of r.outbox || []) {
+            if (item.inFlight || r.unknown && item === r.outbox[0]) {
+              item.unknown = true;
+              item.inFlight = false;
+              log("warn", "outbox.unknown", { room: r.key, token: item.token, attempt: item.attempts });
+            }
+          }
+          delete r.unknown;
+          log("info", "room.restored", {
             room: r.key,
             pending: r.jobs.length
           });
           r.retry = 0;
+          await save(r);
           active.set(r.key, r);
         }
       }
@@ -29001,7 +29019,8 @@ function bridge({
   }
   async function drain(r) {
     while (r.outbox?.length) {
-      const item = r.outbox[0];
+      const item = r.outbox.find(ready);
+      if (!item) break;
       if (!alive()) throw Error("\u8FDE\u63A5\u5DF2\u5931\u6548");
       item.attempts = (item.attempts || 0) + 1;
       item.lastAttempt = Date.now();
@@ -29018,20 +29037,24 @@ function bridge({
         if (item.text) await post(ws, r.target, item.text);
         else await upload(ws, r.target, item.token, item.name, item.kind, item.digest);
       } catch (e) {
-        if (/ack timeout|cancelled|ECONNRESET|socket hang up/i.test(e?.message || "")) r.unknown = true;
-        else item.inFlight = false;
-        log("error", r.unknown ? "outbox.unknown" : "outbox.failed", {
+        item.inFlight = false;
+        item.unknown = /ack timeout|cancelled|ECONNRESET|socket hang up/i.test(e?.message || "");
+        log("error", item.unknown ? "outbox.unknown" : "outbox.failed", {
           ...trace,
           code: e?.code,
           ms: Date.now() - item.lastAttempt
         });
-        throw e;
+        if (!item.unknown) throw e;
+        await save(r);
+        log("warn", "delivery.paused", trace);
+        continue;
       }
       log("info", "outbox.sent", { ...trace, ms: Date.now() - item.lastAttempt });
-      r.sent.push(item.id);
-      r.outbox.shift();
+      if (r.jobs.length) r.sent.push(item.id);
+      r.outbox.splice(r.outbox.indexOf(item), 1);
       for (const j of r.jobs) j.notified = true;
       await save(r);
+      await cleanup(r, [item.token]);
     }
   }
   async function accept({ kind, token, text, name }) {
@@ -29063,13 +29086,17 @@ function bridge({
     });
   }
   async function tick(r) {
-    if (r.unknown || polling.has(r.key) || !alive() || r.retry > Date.now() || locks.has(r.key) || !r.jobs.length)
+    if (polling.has(r.key) || !alive() || r.retry > Date.now() || locks.has(r.key) || !r.jobs.length && !r.outbox?.some(ready))
       return;
     polling.add(r.key);
     let stage = "flush";
     try {
       const jobs = [...r.jobs];
       await drain(r);
+      if (!jobs.length) {
+        errors.delete(r.key);
+        return;
+      }
       const trace = { room: r.key, token: jobs[0].token, pending: jobs.length };
       stage = "history";
       const rows = await read(r.id, r.after, jobs, void 0, void 0, (event) => log("debug", event, trace));
@@ -29108,7 +29135,7 @@ function bridge({
       for (const job of settled) {
         for (const name of await files(job.token)) {
           const id = job.token + name;
-          if (!r.sent.includes(id))
+          if (!r.sent.includes(id) && !r.outbox?.some((item) => item.id === id))
             batch.push({
               id,
               kind: "image",
@@ -29140,7 +29167,7 @@ function bridge({
         return;
       }
       await serial(r.key, async () => {
-        if (r.outbox?.length || !done.length) return;
+        if (r.outbox?.some(ready) || !done.length) return;
         const next = { ...r, jobs: r.jobs.filter((j) => !done.includes(j)), retry: 0, failures: 0 };
         if (!next.jobs.length) {
           delete next.after;
@@ -29150,21 +29177,23 @@ function bridge({
         Object.assign(r, next);
         for (const job of done)
           log("info", "input.finished", { room: r.key, token: job.token, ms: Date.now() - job.start });
-        if (!r.jobs.length) active.delete(r.key);
         errors.delete(r.key);
-        if (cache) await cache.release(done.map((j) => j.token)).catch(() => errors.set(r.key, "\u7F13\u5B58\u6E05\u7406\u5931\u8D25"));
+        await cleanup(
+          r,
+          done.map((j) => j.token)
+        );
       });
     } catch (error) {
       log("warn", "delivery.failed." + stage, { room: r.key, token: r.jobs[0]?.token, code: error?.code });
       r.retry = Date.now() + Math.min(6e4, 1e3 * 2 ** Math.min(6, r.failures || 0));
       r.failures = (r.failures || 0) + 1;
-      log("warn", r.unknown ? "delivery.paused" : "delivery.retry", {
+      log("warn", "delivery.retry", {
         room: r.key,
         token: r.jobs[0]?.token,
         attempt: r.failures,
         delay: r.retry - Date.now()
       });
-      errors.set(r.key, r.unknown ? "\u56DE\u6267\u4E0D\u660E\uFF0C\u8BF7\u6838\u5B9E\u540E\u5904\u7406" : "\u8BFB\u53D6\u6216\u56DE\u4F20\u5931\u8D25\uFF0C\u81EA\u52A8\u91CD\u8BD5\u4E2D");
+      errors.set(r.key, "\u8BFB\u53D6\u6216\u56DE\u4F20\u5931\u8D25\uFF0C\u81EA\u52A8\u91CD\u8BD5\u4E2D");
       await save(r).catch(() => {
       });
     } finally {
@@ -29193,23 +29222,42 @@ function bridge({
   }
   return {
     accept,
-    unknown: () => [...active.values()].filter((r) => r.unknown).map((r) => ({ value: r.key, label: r.title + " \xB7 " + r.outbox[0].id.slice(0, 6) })),
-    resolve: async (key2, delivered) => serial(key2, async () => {
-      const r = active.get(key2);
-      if (!r?.unknown || polling.has(key2) || typeof delivered !== "boolean") throw Error();
-      const next = structuredClone(r);
-      if (delivered) next.sent.push(next.outbox.shift().id);
-      else next.outbox[0].inFlight = false;
-      next.retry = 0;
-      next.unknown = false;
-      await save(next);
-      Object.assign(r, next);
-      errors.delete(key2);
-    }),
+    unknown: () => [...active.values()].flatMap(
+      (r) => (r.outbox || []).filter((item) => item.unknown).map((item) => {
+        const value = choice(r, item);
+        const type = item.text ? "\u6587\u5B57" : item.kind === "image" ? "\u56FE\u7247" : "\u6587\u4EF6";
+        return {
+          value,
+          label: [r.title, type, new Date(item.lastAttempt || item.time).toLocaleString(), value.slice(-8)].join(
+            " \xB7 "
+          )
+        };
+      })
+    ),
+    resolve: async (value, delivered) => {
+      const key2 = value.split(":")[0];
+      return serial(key2, async () => {
+        const r = active.get(key2);
+        const index = r?.outbox?.findIndex((item2) => item2.unknown && choice(r, item2) === value);
+        if (!(index >= 0) || polling.has(key2) || typeof delivered !== "boolean") throw Error();
+        const next = structuredClone(r);
+        const item = next.outbox[index];
+        if (delivered) {
+          next.outbox.splice(index, 1);
+          if (next.jobs.length) next.sent.push(item.id);
+        } else {
+          item.unknown = false;
+          next.retry = 0;
+        }
+        await save(next);
+        Object.assign(r, next);
+        await cleanup(r, [item.token]);
+      });
+    },
     event: async ({ sessionId }) => {
       if (sessionId) await Promise.all([...active.values()].filter((r) => r.id === sessionId).map(tick));
     },
-    flush: () => Promise.all([...active.values()].filter((r) => r.outbox?.length).map(tick)),
+    flush: () => Promise.all([...active.values()].filter((r) => r.outbox?.some(ready)).map(tick)),
     groups,
     rename,
     receive,
@@ -29219,7 +29267,7 @@ function bridge({
       for (const r of active.values()) r.retry = 0;
     },
     status: () => [.../* @__PURE__ */ new Set([...active.keys(), ...errors.keys()])].map(
-      (k) => (active.get(k)?.title || k.slice(0, 8)) + " " + (active.get(k)?.unknown ? "\u56DE\u6267\u4E0D\u660E\uFF0C\u8BF7\u6838\u5B9E\u540E\u5904\u7406" : errors.get(k) || "\u5904\u7406\u4E2D") + " \xB7 \u5F85\u53D1 " + (active.get(k)?.outbox?.length || 0)
+      (k) => (active.get(k)?.title || k.slice(0, 8)) + " " + (errors.get(k) || (active.get(k)?.jobs.length ? "\u5904\u7406\u4E2D" : "\u5F85\u5904\u7406")) + " \xB7 \u56DE\u6267\u4E0D\u660E " + (active.get(k)?.outbox?.filter((item) => item.unknown).length || 0) + " \xB7 \u5F85\u53D1 " + (active.get(k)?.outbox?.filter(ready).length || 0)
     )
   };
 }

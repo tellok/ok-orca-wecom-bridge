@@ -45,7 +45,7 @@ function harness() {
     rows = [],
     reads = 0,
     token;
-  const start = () =>
+  const start = (overrides = {}) =>
     bridge({
       bot: { id: 'b' },
       account: 'a',
@@ -71,6 +71,7 @@ function harness() {
         return rows;
       },
       files: async () => [],
+      ...overrides,
     });
   return {
     start,
@@ -188,4 +189,116 @@ test('命令行显示已完成仍用只读记录核实省略的委派', async ()
     async () => journalRows,
   );
   assert.equal(rows, journalRows);
+});
+
+test('旧版未知队首与崩溃中项分别隔离，图片和新输入仍投递，重启后按项核实', async (t) => {
+  const h = harness(),
+    r = h.start();
+  await r.receive(b);
+  const token = h.token(),
+    out = folder(token);
+  await mkdir(out, { recursive: true });
+  t.after(() => rm(dirname(out), { recursive: true, force: true }));
+  await writeFile(join(out, 'ok.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
+  for (const text of ['进度一', '进度二']) await r.accept({ token, kind: 'progress', text });
+  await r.accept({ token, kind: 'image', name: 'ok.png' });
+  const record = [...h.data.values()][0];
+  record.unknown = true;
+  record.outbox[1].inFlight = true;
+  h.finish();
+  const a = h.start();
+  await a.restore();
+  await a.poll();
+  assert.deepEqual(h.sent, [
+    ['room', 'image'],
+    ['room', '完成'],
+  ]);
+  const [first, second] = a.unknown();
+  assert.notEqual(first.value, second.value);
+  const next = h.start();
+  await next.restore();
+  await next.receive({ ...b, msgid: 'new' });
+  h.finish();
+  await next.poll();
+  assert.equal(h.sent.length, 3);
+  await next.resolve(second.value, false);
+  h.fail('ack timeout');
+  await next.poll();
+  assert.equal(next.unknown().length, 2);
+  await assert.rejects(next.resolve(second.value, true));
+  await next.resolve(first.value, true);
+  h.fail(false);
+  await next.resolve(next.unknown()[0].value, false);
+  await next.flush();
+  assert.deepEqual(h.sent.slice(2), [
+    ['room', '完成'],
+    ['room', '进度二'],
+  ]);
+  assert.deepEqual(next.unknown(), []);
+});
+
+test('同批文字回执超时只隔离该条，后续图片继续发送', async (t) => {
+  const h = harness(),
+    r = h.start();
+  await r.receive(b);
+  const token = h.token(),
+    out = folder(token);
+  await mkdir(out, { recursive: true });
+  t.after(() => rm(dirname(out), { recursive: true, force: true }));
+  await writeFile(join(out, 'ok.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
+  await r.accept({ token, kind: 'progress', text: '正在处理' });
+  await r.accept({ token, kind: 'image', name: 'ok.png' });
+  h.fail('ack timeout');
+  await r.poll();
+  assert.deepEqual(h.sent, [['room', 'image']]);
+  assert.equal(r.unknown().length, 1);
+  h.fail(false);
+  h.finish();
+  await r.poll();
+  assert.deepEqual(h.sent.slice(1), [['room', '完成']]);
+  assert.equal(r.unknown().length, 1);
+});
+
+test('只过滤独立的 Viewed image 占位文字', () => {
+  const rows = [
+    { ...user, id: 'u', ordinal: 1 },
+    { kind: 'turn', opener: 'u', id: 't', ordinal: 2, state: 'completed' },
+    ...['Viewed image', '说明 Viewed image', '结论'].map((text, i) => ({ ...msg, text, parent: 't', ordinal: 3 + i })),
+  ];
+  assert.deepEqual(
+    outputs(rows, ['one']).result.map((x) => x.text),
+    ['说明 Viewed image', '结论'],
+  );
+});
+
+test('图片回执不明时不重读已变更的图片，文字照发且核实后才解除保护', async (t) => {
+  const h = harness(),
+    released = [];
+  const r = h.start({
+    cache: { pin() {}, release: async (tokens) => released.push(...tokens) },
+    files: async () => ['ok.png'],
+    ws: {
+      uploadMedia: async () => ({ media_id: 'id' }),
+      sendMediaMessage: async () => {
+        throw Error('ack timeout');
+      },
+      sendMessage: async (_, body) => h.sent.push(body.markdown.content),
+    },
+  });
+  await r.receive(b);
+  const token = h.token(),
+    out = folder(token);
+  await mkdir(out, { recursive: true });
+  t.after(() => rm(dirname(out), { recursive: true, force: true }));
+  const file = join(out, 'ok.png');
+  await writeFile(file, Buffer.from('89504e470d0a1a0a', 'hex'));
+  await r.accept({ token, kind: 'image', name: 'ok.png' });
+  await r.flush();
+  await writeFile(file, 'changed');
+  h.finish();
+  await r.poll();
+  assert.deepEqual(h.sent, ['完成']);
+  assert.deepEqual(released, []);
+  await r.resolve(r.unknown()[0].value, true);
+  assert.deepEqual(released, [token]);
 });
