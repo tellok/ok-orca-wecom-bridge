@@ -1,8 +1,6 @@
 import { diagnostics } from './diagnostics.mjs';
 import { mediaCache, validLimit, MiB } from './cache.mjs';
-import { listen } from './ipc.mjs';
-import { copyFile, mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { installMcp, listen } from './ipc.mjs';
 import { base } from './media.mjs';
 import { WSClient } from '@wecom/aibot-node-sdk';
 import QRCode from 'qrcode';
@@ -124,9 +122,7 @@ export default async function activate(orca) {
   handle('mcp', async () => {
     const id = connection?.name;
     if (!id || !connection.close) return { message: '请先绑定并连接机器人。' };
-    const file = join(base, 'mcp.mjs');
-    await mkdir(base, { recursive: true, mode: 0o700 });
-    await copyFile(new URL('./mcp.mjs', import.meta.url), file);
+    const file = await installMcp(import.meta.url, base);
     const tools = await cli('bot', 'tools', '--bot', id);
     const command = 'node "' + file + '" ' + id;
     const old = tools.own.find((t) => t.name === 'wecom-bridge');

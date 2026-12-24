@@ -1,10 +1,18 @@
 import { createServer, createConnection } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { mkdir, chmod, rm } from 'node:fs/promises';
+import { copyFile, mkdir, chmod, rm } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { writeFile, readFile } from 'node:fs/promises';
 const root = join(homedir(), '.orca', 'wecom-bridge');
+export async function installMcp(entry, destination) {
+  await mkdir(destination, { recursive: true, mode: 0o700 });
+  for (const name of ['orca-plugin.json', 'mcp.mjs']) {
+    await copyFile(new URL(name, entry), join(destination, name));
+  }
+  return join(destination, 'mcp.mjs');
+}
+
 function pointer(bot) {
   if (!/^[a-f0-9-]{36}$/i.test(bot)) throw Error();
   return join(root, bot + '.endpoint');

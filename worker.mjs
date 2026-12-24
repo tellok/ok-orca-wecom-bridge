@@ -28458,10 +28458,17 @@ async function mediaCache(root2, storage) {
 import { createServer, createConnection } from "node:net";
 import { homedir } from "node:os";
 import { join as join3 } from "node:path";
-import { mkdir as mkdir2, chmod, rm } from "node:fs/promises";
+import { copyFile, mkdir as mkdir2, chmod, rm } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { writeFile as writeFile3, readFile } from "node:fs/promises";
 var root = join3(homedir(), ".orca", "wecom-bridge");
+async function installMcp(entry, destination) {
+  await mkdir2(destination, { recursive: true, mode: 448 });
+  for (const name of ["orca-plugin.json", "mcp.mjs"]) {
+    await copyFile(new URL(name, entry), join3(destination, name));
+  }
+  return join3(destination, "mcp.mjs");
+}
 function pointer(bot) {
   if (!/^[a-f0-9-]{36}$/i.test(bot)) throw Error();
   return join3(root, bot + ".endpoint");
@@ -28501,10 +28508,6 @@ async function listen(bot, accept) {
     });
   };
 }
-
-// src/worker.mjs
-import { copyFile, mkdir as mkdir4 } from "node:fs/promises";
-import { join as join7 } from "node:path";
 
 // src/media.mjs
 import { join as join4 } from "node:path";
@@ -29332,9 +29335,7 @@ async function activate(orca) {
   handle("mcp", async () => {
     const id = connection?.name;
     if (!id || !connection.close) return { message: "\u8BF7\u5148\u7ED1\u5B9A\u5E76\u8FDE\u63A5\u673A\u5668\u4EBA\u3002" };
-    const file = join7(base, "mcp.mjs");
-    await mkdir4(base, { recursive: true, mode: 448 });
-    await copyFile(new URL("./mcp.mjs", import.meta.url), file);
+    const file = await installMcp(import.meta.url, base);
     const tools = await cli("bot", "tools", "--bot", id);
     const command = 'node "' + file + '" ' + id;
     const old = tools.own.find((t) => t.name === "wecom-bridge");
