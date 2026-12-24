@@ -1,9 +1,10 @@
 {
-  "source": "c9de70b00be05c88d59ca0b747ed228b4e9cf23e",
+  "source": "527fffbd0e9d31675e960fd65ea37ddd9979cad0",
   "name": "ok-orca-wecom-bridge",
-  "oldVersion": "0.3.1",
-  "newVersion": "0.4.0",
+  "oldVersion": "0.4.0",
+  "newVersion": "0.5.0",
   "changesets": [
-    "bridge-diagnostics"
+    "relay-delegated-replies",
+    "trace-video-intake"
   ]
 }
