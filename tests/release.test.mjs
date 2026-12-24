@@ -30,3 +30,45 @@ test('补发旧版本不覆盖更高稳定版，忽略草稿和预发布', () =>
   assert.equal(highest('v0.10.1', releases), true);
   assert.throws(() => highest('v0.11.0-beta.1', releases));
 });
+
+import { versionCommits } from '../scripts/release.mjs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+test('包含合并和后续普通提交的推送只识别版本合并 SHA', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'version-history-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) =>
+    execFileSync(
+      'git',
+      [
+        '-c',
+        'user.name=Test',
+        '-c',
+        'user.email=test@example.invalid',
+        '-c',
+        'commit.gpgSign=false',
+        '-c',
+        'core.hooksPath=/dev/null',
+        ...args,
+      ],
+      { cwd: dir, encoding: 'utf8' },
+    ).trim();
+  git('init', '-q', '-b', 'main');
+  git('commit', '--allow-empty', '-qm', 'base');
+  const base = git('rev-parse', 'HEAD');
+  git('checkout', '-qb', 'version');
+  mkdirSync(join(dir, '.changeset'));
+  writeFileSync(join(dir, '.changeset/release.json'), '{}');
+  git('add', '.changeset/release.json');
+  git('commit', '-qm', 'version');
+  git('checkout', '-q', 'main');
+  git('merge', '--no-ff', '-qm', 'merge', 'version');
+  const merge = git('rev-parse', 'HEAD');
+  git('commit', '--allow-empty', '-qm', 'ordinary');
+  const tip = git('rev-parse', 'HEAD');
+  assert.deepEqual(versionCommits(base, tip, dir), [merge]);
+  assert.deepEqual(versionCommits(merge, tip, dir), []);
+});

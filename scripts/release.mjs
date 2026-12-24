@@ -37,6 +37,24 @@ export function highest(tag, releases) {
     });
 }
 
+export function versionCommits(before, after, gitDir = '.') {
+  return git(
+    '-C',
+    gitDir,
+    'log',
+    '--first-parent',
+    '--diff-merges=first-parent',
+    '--no-patch',
+    '--reverse',
+    '--format=%H',
+    before + '..' + after,
+    '--',
+    record,
+  )
+    .split('\n')
+    .filter(Boolean);
+}
+
 function discover() {
   const event = read(process.env.GITHUB_EVENT_PATH);
   assert.equal(process.env.GITHUB_REPOSITORY, repo);
@@ -51,18 +69,7 @@ function discover() {
     assert(!event.created && !event.deleted && !event.forced);
     assert.match(event.before, sha);
     assert.equal(event.after, git('rev-parse', 'HEAD'));
-    commits = git(
-      'log',
-      '--first-parent',
-      '--diff-merges=first-parent',
-      '--reverse',
-      '--format=%H',
-      event.before + '..' + event.after,
-      '--',
-      record,
-    )
-      .split('\n')
-      .filter(Boolean);
+    commits = versionCommits(event.before, event.after);
   }
   const result = commits.map((merge) => {
     git('merge-base', '--is-ancestor', merge, 'HEAD');
