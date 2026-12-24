@@ -2,7 +2,17 @@
 
 把一个企业微信智能机器人连接到一个本机 Orca Bot。每个群共享一个独立会话，每位私聊用户独享一个会话。新输入立即插入当前任务，主代理的进度与答案以独立消息发回来源会话。
 
-## 快速开始
+## 从 GitHub 安装
+
+在 Orca 所在的 Mac 上运行以下命令。私有仓库需要本机 Git 已通过 SSH 获得读取权限。
+
+```sh
+orca plugin install git@github.com:tellok/ok-orca-wecom-bot.git
+```
+
+首次安装会显示权限和指纹。确认仓库、提交和权限后执行 Orca 打印的完整批准命令。进入设置中的 Plugins 确认已启用，打开侧栏「企微会话桥」，按下方第 4 步连接。代码更新后可用 `orca plugin update tellok.wecom-bridge` 检查更新。
+
+## 从源码构建或安装本地包
 
 适配 macOS、Orca 1.4.316、本机 Codex Bot 和系统 SQLite。需要可用的企业微信智能机器人长连接权限。安装现成插件包时直接从第 3 步开始。
 
@@ -14,7 +24,7 @@ pnpm install --frozen-lockfile
 TOOLCHAIN_STRICT=1 pnpm check
 ```
 
-3. 在构建目录上一级运行 `orca plugin install ./dist`。若使用压缩包，请先解压。核对 Orca 列出的本机代码执行、插件存储及密钥权限，按提示使用当前指纹批准。不要直接安装源码仓库。首次启动或重启后打开侧栏「企微会话桥」，刷新状态与 Bot 列表。
+3. 在构建目录上一级运行 `orca plugin install ./dist`。若使用压缩包，请先解压。核对 Orca 列出的本机代码执行、插件存储及密钥权限，按提示使用当前指纹批准。首次启动或重启后打开侧栏「企微会话桥」，刷新状态与 Bot 列表。
 4. 选择已有 Orca Bot。点击「获取企微创建二维码」，用手机企业微信扫描并确认，再点「完成绑定」。也可手填已有 Bot ID 和 Secret。先停用其他插件对同一企微凭证的连接。当前只保存一组绑定，绑定会替换原连接。机器人名称在企微端设置，插件不预填。
 5. 刷新确认在线。企微端开启多人使用并把机器人加入群聊。群内 @ 机器人提问，或直接私聊。测试可先问「记住项目代号青山」，再由同群其他成员问「代号是什么」，另一个群应无法获得此群上下文。不要用真实秘密测试。
 6. 停止时点击「断开并清除凭证」。此操作保留会话映射、Orca 历史和本地图片。避免在运行任务时切换绑定。
@@ -34,7 +44,7 @@ TOOLCHAIN_STRICT=1 pnpm check
 | ------------------------------ | -------------------------------------------------------------------- |
 | `pnpm toolchain:check`         | 校验开发工具。TOOLCHAIN_STRICT 未设或为 0 时版本不符仅提示，1 时失败 |
 | `pnpm test`                    | 运行 test 下的隔离和回传测试                                         |
-| `pnpm build`                   | 打包 src 下的 worker 和面板到 dist                                   |
+| `pnpm build`                   | 从 src 生成根目录 worker.mjs，并将其与面板、清单复制到 dist          |
 | `pnpm check`                   | 测试、构建和 Orca 插件校验                                           |
 | `pnpm exec prettier --check .` | 检查手写文件格式                                                     |
 
@@ -45,3 +55,7 @@ src/session.mjs 管理会话与只读日志，delivery.mjs 负责投递，media.
 | 中文术语   | 英文术语（English Term） | 缩写 | 定义与使用边界                                  |
 | ---------- | ------------------------ | ---- | ----------------------------------------------- |
 | 企微会话桥 | Orca WeCom Bridge        | —    | 本插件，负责将一个企微机器人连接到本机 Orca Bot |
+
+## 社区市场
+
+按 [Orca 收录说明](https://onorca.dev/plugins/add/) 操作。根目录清单使用格式 2，发布者为 tellok。公开之前先审查完整 Git 历史、确定许可证并补齐依赖许可声明。执行 pnpm check 后将生成的 worker.mjs 与源码一起提交，从干净检出运行 orca plugin check . 和 orca plugin release-entry . 核对产物。公开独立仓库后添加 GitHub 主题 orca-plugin，并推送与清单一致的 vX.Y.Z 标签。后续版本必须新建标签，不能移动已收录的标签。社区目录自动检查，官方推荐目录由 Orca 团队审核。

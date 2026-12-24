@@ -1,5 +1,6 @@
 {
   "manifestVersion": 2,
+  "publisher": "tellok",
   "id": "wecom-bridge",
   "name": "企微会话桥",
   "version": "0.1.0",
