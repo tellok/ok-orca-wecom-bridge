@@ -13,6 +13,16 @@
   "pluginApi": 1,
   "main": "worker.mjs",
   "contributes": {
+    "settings": [
+      {
+        "key": "diagnosticLevel",
+        "title": "诊断日志等级",
+        "description": "适用于本机 Orca WeCom Bridge 的所有 Bot 和会话。排查问题时可选详细，完成后建议恢复常规。",
+        "type": "string",
+        "enum": ["debug", "info", "warn", "error", "off"],
+        "enumLabels": ["详细 · debug", "常规 · info（默认）", "警告 · warn", "错误 · error", "关闭 · off"]
+      }
+    ],
     "statusBarItems": [
       { "id": "connection", "text": "WeCom Bridge · 启动中", "icon": "plug", "tooltip": "Orca WeCom Bridge" }
     ],
@@ -29,6 +39,7 @@
   },
   "capabilities": [
     { "kind": "agent:read" },
+    { "kind": "settings:own" },
     {
       "kind": "storage:own"
     },

@@ -8,13 +8,31 @@ import { bridge } from '../src/delivery.mjs';
 import { sendNow } from '../src/session.mjs';
 import { history } from '../src/history.mjs';
 
+const key = 'diagnosticLevel';
 function host() {
+  const settings = new Map(),
+    listeners = new Set();
   const lines = [],
     data = new Map();
   return {
     lines,
     log: (line) => lines.push(JSON.parse(line)),
-    storage: { get: (k) => structuredClone(data.get(k)), set: (k, v) => data.set(k, structuredClone(v)) },
+    settings: {
+      get: (k) => settings.get(k),
+      async set(k, value) {
+        settings.set(k, value);
+        await Promise.all([...listeners].map((listener) => listener({ key: k })));
+      },
+      onDidChange(listener) {
+        listeners.add(listener);
+        return { dispose: () => listeners.delete(listener) };
+      },
+    },
+    storage: {
+      delete: (k) => data.delete(k),
+      get: (k) => structuredClone(data.get(k)),
+      set: (k, v) => data.set(k, structuredClone(v)),
+    },
   };
 }
 test('等级持久化、非法值拒绝与日志故障隔离', async () => {
@@ -23,22 +41,26 @@ test('等级持久化、非法值拒绝与日志故障隔离', async () => {
   assert.equal(d.level, 'info');
   d.log('debug', 'hidden');
   d.log('info', 'visible');
-  await d.configure('warn');
-  assert.ok((await d.configure('invalid')).error);
+  assert.equal(h.settings.get(key), 'info');
+  await h.settings.set(key, 'warn');
+  await h.settings.set(key, 'invalid');
+  assert.equal(d.level, 'warn');
+  await h.settings.set(key, 'warn');
+  d.dispose();
   const restored = await diagnostics(h);
   assert.equal(restored.level, 'warn');
   restored.log('info', 'hidden');
   restored.log('warn', 'warning');
-  await restored.configure('error');
+  await h.settings.set(key, 'error');
   restored.log('warn', 'hidden');
   restored.log('error', 'failure');
-  await restored.configure('off');
+  await h.settings.set(key, 'off');
   restored.log('error', 'hidden');
   assert.deepEqual(
     h.lines.map((l) => l.event),
     ['visible', 'warning', 'failure'],
   );
-  await restored.configure('debug');
+  await h.settings.set(key, 'debug');
   h.log = () => {
     throw Error('unavailable');
   };
@@ -52,7 +74,7 @@ test('常驻声明与连接冲突后的状态和输入过滤', async () => {
     ws = new EventEmitter(),
     states = [],
     received = [];
-  await d.configure('debug');
+  await h.settings.set(key, 'debug');
   ws.disconnect = () => ws.emit('disconnected');
   const current = { ws, router: { poll: async () => {}, receive: async (b) => received.push(b.msgtype) } };
   observeConnection(current, { botId: 'private', alive: () => true, log: d.log, status: (s) => states.push(s) });
@@ -79,7 +101,7 @@ test('连续输入即时转交、去重与回执不明可脱敏追踪', async ()
   const h = host(),
     d = await diagnostics(h),
     calls = [];
-  await d.configure('debug');
+  await h.settings.set(key, 'debug');
   const body = {
     chattype: 'group',
     chatid: 'private-room',
@@ -145,4 +167,42 @@ test('连续输入即时转交、去重与回执不明可脱敏追踪', async ()
   const log = JSON.stringify(h.lines);
   assert.doesNotMatch(log, /private|ack timeout/);
   assert.ok(!log.includes(calls[0][4].slice(7, 43)));
+});
+
+test('原生设置迁移旧等级并保留用户已选的常规等级', async () => {
+  const h = host();
+  const entry = manifest.contributes.settings.find((s) => s.key === key);
+  assert.deepEqual(entry.enum, ['debug', 'info', 'warn', 'error', 'off']);
+  assert.ok(manifest.capabilities.some((c) => c.kind === 'settings:own'));
+  assert.equal(entry.default, undefined);
+  h.storage.set(key, 'debug');
+  const d = await diagnostics(h);
+  assert.equal(d.level, 'debug');
+  assert.equal(h.settings.get(key), 'debug');
+  assert.equal(h.storage.get(key), undefined);
+  d.dispose();
+  await h.settings.set(key, 'info');
+  assert.equal(d.level, 'debug');
+  h.storage.set(key, 'debug');
+  assert.equal((await diagnostics(h)).level, 'info');
+});
+
+test('原生等级通知乱序或读取失败时保留最新有效等级', async () => {
+  const h = host();
+  const d = await diagnostics(h);
+  const read = h.settings.get;
+  const slow = Promise.withResolvers();
+  h.settings.get = () => slow.promise;
+  const first = h.settings.set(key, 'debug');
+  h.settings.get = read;
+  await h.settings.set(key, 'off');
+  slow.resolve('debug');
+  await first;
+  assert.equal(d.level, 'off');
+  h.settings.get = () => {
+    throw Error('private');
+  };
+  await h.settings.set(key, 'warn');
+  assert.equal(d.level, 'off');
+  assert.deepEqual(h.lines, []);
 });

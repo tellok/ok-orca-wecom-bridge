@@ -80,22 +80,50 @@ export async function diagnostics(orca) {
       // Diagnostics must never interrupt delivery.
     }
   }
+  let revision = 0;
+  async function refresh() {
+    const current = ++revision;
+    try {
+      const value = await orca.settings.get(levelKey);
+      if (current !== revision) return;
+      if (levels.includes(value)) level = value;
+      else if (value == null) level = 'info';
+    } catch {
+      log('warn', 'level.read_failed');
+    }
+  }
+  let subscription;
   try {
-    const saved = await orca.storage.get(levelKey);
-    if (levels.includes(saved)) level = saved;
+    subscription = orca.settings.onDidChange(({ key }) => {
+      if (key === levelKey) return refresh();
+    });
   } catch {
-    log('warn', 'level.read_failed');
+    log('warn', 'level.subscribe_failed');
+  }
+  try {
+    // A manifest default would make an unset value indistinguishable from an explicit info.
+    const saved = await orca.settings.get(levelKey);
+    if (saved == null && !revision) {
+      const legacy = await orca.storage.get(levelKey);
+      if (!revision) {
+        if (levels.includes(legacy)) level = legacy;
+        await orca.settings.set(levelKey, level);
+        if (legacy != null) await orca.storage.delete(levelKey);
+      }
+    } else if (!revision && levels.includes(saved)) {
+      level = saved;
+    }
+  } catch {
+    log('warn', 'level.init_failed');
   }
   return {
     log,
     get level() {
       return level;
     },
-    async configure(value) {
-      if (!levels.includes(value)) return { error: '无效的日志等级', logLevel: level };
-      await orca.storage.set(levelKey, value);
-      level = value;
-      return { message: '当前日志等级：' + level, logLevel: level };
+    dispose() {
+      revision++;
+      subscription?.dispose();
     },
   };
 }

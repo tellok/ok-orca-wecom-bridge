@@ -1,5 +1,4 @@
 import { type JsonValue, atom, read, set, Stack, Text, Select, Button, Input, Image, plugin } from 'orca';
-const logLevel = atom('');
 const cacheLimit = atom(''),
   usage = atom('刷新状态可查看缓存用量');
 const name = atom(''),
@@ -23,25 +22,22 @@ function isOption(item: JsonValue): item is { value: string; label: string } {
     typeof item.label === 'string'
   );
 }
-async function request(action: string, delivered = false, level = '') {
+async function request(action: string, delivered = false) {
   if (read(busy)) return;
   set(busy, true);
   try {
     const arg: JsonValue =
-      action === 'logLevel'
-        ? level
-        : action === 'cache'
-          ? Number(read(cacheLimit))
-          : action === 'resolve'
-            ? { key: read(selected), delivered }
-            : action === 'rename'
-              ? { group: read(group), alias: read(alias) }
-              : action === 'bind'
-                ? { name: read(name), botId: read(botId), secret: read(secret) }
-                : read(name);
+      action === 'cache'
+        ? Number(read(cacheLimit))
+        : action === 'resolve'
+          ? { key: read(selected), delivered }
+          : action === 'rename'
+            ? { group: read(group), alias: read(alias) }
+            : action === 'bind'
+              ? { name: read(name), botId: read(botId), secret: read(secret) }
+              : read(name);
     const response = await plugin.request(action, arg);
     if (!response || typeof response !== 'object') throw Error();
-    if ('logLevel' in response && typeof response.logLevel === 'string') set(logLevel, response.logLevel);
     if ('usage' in response && typeof response.usage === 'string') set(usage, response.usage);
     if ('limit' in response && typeof response.limit === 'number') set(cacheLimit, String(response.limit));
     if ('pending' in response && Array.isArray(response.pending)) {
@@ -114,18 +110,6 @@ export default function Panel() {
         </Stack>
       ) : null}
       <Button onPress={() => request('retry')}>重试待发送消息</Button>
-      <Select
-        label="诊断日志等级（刷新查看当前值，选择后立即保存）"
-        options={[
-          { value: 'debug', label: '详细 · debug' },
-          { value: 'info', label: '常规 · info（默认）' },
-          { value: 'warn', label: '警告 · warn' },
-          { value: 'error', label: '错误 · error' },
-          { value: 'off', label: '关闭 · off' },
-        ]}
-        value={read(logLevel)}
-        onChange={(v) => request('logLevel', false, v)}
-      />
       <Text>{read(usage)}</Text>
       <Input label="媒体缓存上限（MiB）" value={read(cacheLimit)} onChange={(v) => set(cacheLimit, v)} />
       <Text>调低上限会立即清理最近最少使用的已完成附件。处理中和待发送的文件会保留。</Text>

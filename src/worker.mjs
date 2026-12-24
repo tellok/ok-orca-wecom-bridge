@@ -68,6 +68,7 @@ export default async function activate(orca) {
   stop = () => {
     log('info', 'worker.stopped');
     subscription?.dispose();
+    diagnostic.dispose();
     clearInterval(sweep);
 
     closed = true;
@@ -161,9 +162,7 @@ export default async function activate(orca) {
     if (!validLimit(value)) return { error: '缓存上限请输入 1 至 102400 的整数，单位 MiB。' };
     return { ...summary(await cache.resize(value)), message: '已应用缓存上限。' };
   });
-  handle('logLevel', (value) => diagnostic.configure(value));
   handle('status', async () => ({
-    logLevel: diagnostic.level,
     ...summary(await cache.stats()),
     pending: connection?.router.unknown() || [],
     groups: (await connection?.router.groups()) || [],

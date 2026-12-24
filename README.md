@@ -24,7 +24,7 @@ pnpm install --frozen-lockfile
 TOOLCHAIN_STRICT=1 pnpm check
 ```
 
-3. 在构建目录上一级运行 `orca plugin install ./dist`。若使用压缩包，请先解压。核对 Orca 列出的本机代码执行、插件存储及密钥权限，按提示使用当前指纹批准。首次启动或重启后打开侧栏「Orca WeCom Bridge」，刷新状态与 Bot 列表。
+3. 在构建目录上一级运行 `orca plugin install ./dist`。若使用压缩包，请先解压。核对 Orca 列出的本机代码执行、插件设置、存储及密钥权限，按提示使用当前指纹批准。首次启动或重启后打开侧栏「Orca WeCom Bridge」，刷新状态与 Bot 列表。
 4. 选择已有 Orca Bot。点击「获取企微创建二维码」，用手机企业微信扫描并确认，再点「完成绑定」。也可手填已有 Bot ID 和 Secret。先停用其他插件对同一企微凭证的连接。当前只保存一组绑定，绑定会替换原连接。机器人名称在企微端设置，插件不预填。
 5. 刷新确认在线。企微端开启多人使用并把机器人加入群聊。群内 @ 机器人提问，或直接私聊。测试可先问「记住项目代号青山」，再由同群其他成员问「代号是什么」，另一个群应无法获得此群上下文。不要用真实秘密测试。
 6. 停止时点击「断开并清除凭证」。此操作保留会话映射、Orca 历史和本地图片。避免在运行任务时切换绑定。
@@ -33,7 +33,9 @@ TOOLCHAIN_STRICT=1 pnpm check
 
 启用插件后，Orca 桌面端通过[状态栏项](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-manifest.md#statusbaritemcontribution)保持工作进程运行。无需保持面板打开。查看 **WeCom Bridge** 自己的状态，其他插件的状态不能代表此连接。退出 Orca、禁用插件、电脑休眠或网络异常仍可能中断接收。若显示连接冲突，先停止使用同一凭证的其他连接，再重新绑定。本插件不争抢连接，也无法补取企微未投递的群历史。
 
-在面板点击「刷新状态与 Bot 列表」查看当前诊断等级，选择后立即保存，重启后沿用。默认 `info` 记录连接、输入、提交和回传，`debug` 增加过滤、排队耗时、媒体处理与历史匹配。按 `debug`、`info`、`warn`、`error` 依次提高最低等级，`off` 只关闭本插件诊断。复现后建议调回 `info`。在运行 Orca 的电脑上查看近期日志：
+在 Orca 的 **Settings → Plugins → Orca WeCom Bridge → 诊断日志等级** 中选择。设置由 Orca 保存，变更后立即对本机插件的所有 Bot 和会话生效，重启后沿用。侧栏不再提供此选项。升级时如提示新增 `settings:own` 权限，请核对后授权。首次启动会将旧等级迁移到原生设置，已有的原生选择优先。降级到旧版需在侧栏重新设置。
+
+默认 `info` 记录连接、输入、提交和回传，`debug` 增加过滤、排队耗时、媒体处理与历史匹配。按 `debug`、`info`、`warn`、`error` 依次提高最低等级，`off` 只关闭本插件诊断。复现后建议调回 `info`。在运行 Orca 的电脑上查看近期日志：
 
 ```sh
 orca plugin logs tellok.wecom-bridge --json

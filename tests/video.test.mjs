@@ -105,7 +105,10 @@ test('无效、过期、超限和来源异常均保留问题，隐藏临时链�
 test('同一输入逐项定位直接和引用视频故障并隐藏敏感数据', async (t) => {
   const { token } = request(t);
   const entries = [];
-  const { log } = await diagnostics({ storage: { get: () => 'debug' }, log: (line) => entries.push(JSON.parse(line)) });
+  const { log } = await diagnostics({
+    settings: { get: () => 'debug', onDidChange: () => ({ dispose() {} }) },
+    log: (line) => entries.push(JSON.parse(line)),
+  });
   const quote = {
     msgtype: 'mixed',
     mixed: {

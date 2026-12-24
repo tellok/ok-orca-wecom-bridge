@@ -28191,22 +28191,49 @@ async function diagnostics(orca) {
     } catch {
     }
   }
+  let revision = 0;
+  async function refresh() {
+    const current = ++revision;
+    try {
+      const value = await orca.settings.get(levelKey);
+      if (current !== revision) return;
+      if (levels.includes(value)) level = value;
+      else if (value == null) level = "info";
+    } catch {
+      log("warn", "level.read_failed");
+    }
+  }
+  let subscription;
   try {
-    const saved = await orca.storage.get(levelKey);
-    if (levels.includes(saved)) level = saved;
+    subscription = orca.settings.onDidChange(({ key: key2 }) => {
+      if (key2 === levelKey) return refresh();
+    });
   } catch {
-    log("warn", "level.read_failed");
+    log("warn", "level.subscribe_failed");
+  }
+  try {
+    const saved = await orca.settings.get(levelKey);
+    if (saved == null && !revision) {
+      const legacy = await orca.storage.get(levelKey);
+      if (!revision) {
+        if (levels.includes(legacy)) level = legacy;
+        await orca.settings.set(levelKey, level);
+        if (legacy != null) await orca.storage.delete(levelKey);
+      }
+    } else if (!revision && levels.includes(saved)) {
+      level = saved;
+    }
+  } catch {
+    log("warn", "level.init_failed");
   }
   return {
     log,
     get level() {
       return level;
     },
-    async configure(value) {
-      if (!levels.includes(value)) return { error: "\u65E0\u6548\u7684\u65E5\u5FD7\u7B49\u7EA7", logLevel: level };
-      await orca.storage.set(levelKey, value);
-      level = value;
-      return { message: "\u5F53\u524D\u65E5\u5FD7\u7B49\u7EA7\uFF1A" + level, logLevel: level };
+    dispose() {
+      revision++;
+      subscription?.dispose();
     }
   };
 }
@@ -29180,6 +29207,7 @@ async function activate(orca) {
   stop = () => {
     log("info", "worker.stopped");
     subscription?.dispose();
+    diagnostic.dispose();
     clearInterval(sweep);
     closed = true;
     disconnect();
@@ -29263,9 +29291,7 @@ async function activate(orca) {
     if (!validLimit(value)) return { error: "\u7F13\u5B58\u4E0A\u9650\u8BF7\u8F93\u5165 1 \u81F3 102400 \u7684\u6574\u6570\uFF0C\u5355\u4F4D MiB\u3002" };
     return { ...summary(await cache.resize(value)), message: "\u5DF2\u5E94\u7528\u7F13\u5B58\u4E0A\u9650\u3002" };
   });
-  handle("logLevel", (value) => diagnostic.configure(value));
   handle("status", async () => ({
-    logLevel: diagnostic.level,
     ...summary(await cache.stats()),
     pending: connection?.router.unknown() || [],
     groups: await connection?.router.groups() || [],
