@@ -1,0 +1,84 @@
+import { atom, read, set, Stack, Text, Select, Button, Input, Image, plugin } from 'orca';
+const name = atom(''),
+  botId = atom(''),
+  secret = atom(''),
+  image = atom(''),
+  message = atom('请先刷新，选择要接入的 Orca Bot。'),
+  busy = atom(false);
+const alias = atom(''),
+  group = atom(''),
+  groups = atom<{ value: string; label: string }[]>([]);
+const bots = atom<{ value: string; label: string }[]>([]);
+async function request(action: string) {
+  if (read(busy)) return;
+  set(busy, true);
+  try {
+    const arg =
+      action === 'rename'
+        ? { group: read(group), alias: read(alias) }
+        : action === 'bind'
+          ? { name: read(name), botId: read(botId), secret: read(secret) }
+          : read(name);
+    const response = await plugin.request(action, arg);
+    if (!response || typeof response !== 'object') throw Error();
+    if ('groups' in response && Array.isArray(response.groups))
+      set(
+        groups,
+        response.groups.filter((b) => typeof b?.value === 'string' && typeof b?.label === 'string'),
+      );
+    if ('bots' in response && Array.isArray(response.bots))
+      set(
+        bots,
+        response.bots.filter((b) => typeof b?.value === 'string' && typeof b?.label === 'string'),
+      );
+    if ('image' in response && typeof response.image === 'string') set(image, response.image);
+    if ('error' in response) set(message, String(response.error));
+    if ('message' in response) {
+      set(message, String(response.message));
+      if (action === 'stop' || String(response.message).includes('已保存')) {
+        set(image, '');
+        set(secret, '');
+      }
+    }
+  } catch {
+    set(message, '请求失败，请检查插件运行状态。');
+  } finally {
+    set(busy, false);
+  }
+}
+export default function Panel() {
+  return (
+    <Stack>
+      <Text>{read(message)}</Text>
+      <Button onPress={() => request('status')}>刷新状态与 Bot 列表</Button>
+      <Select label="Orca Bot" options={read(bots)} value={read(name)} onChange={(v) => set(name, v)} />
+      <Text>一个连接可加入多个群。请先停用使用同一凭证的旧连接。绑定会替换当前连接。</Text>
+      <Button disabled={!read(name) || read(busy)} onPress={() => request('qr')}>
+        获取企微创建二维码
+      </Button>
+      {read(image) ? (
+        <Stack>
+          <Image src={read(image)} size="full" fit="contain" alt="企业微信扫码创建机器人" />
+          <Button onPress={() => request('finish')}>完成绑定</Button>
+        </Stack>
+      ) : null}
+      <Text>或使用已有凭证</Text>
+      <Input label="企微 Bot ID" value={read(botId)} onChange={(v) => set(botId, v)} />
+      <Input label="Secret" type="password" value={read(secret)} onChange={(v) => set(secret, v)} />
+      <Button disabled={!read(name) || !read(secret) || !read(botId)} onPress={() => request('bind')}>
+        连接已有机器人
+      </Button>
+      {read(groups).length ? (
+        <Stack>
+          <Select label="已收到消息的群" options={read(groups)} value={read(group)} onChange={(v) => set(group, v)} />
+          <Input label="群名" value={read(alias)} onChange={(v) => set(alias, v)} />
+          <Button disabled={!read(group) || !read(alias)} onPress={() => request('rename')}>
+            设置群名
+          </Button>
+        </Stack>
+      ) : null}
+      <Button onPress={() => request('retry')}>重试待发送消息</Button>
+      <Button onPress={() => request('stop')}>断开并清除凭证</Button>
+    </Stack>
+  );
+}

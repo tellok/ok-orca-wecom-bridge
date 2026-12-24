@@ -1,0 +1,15 @@
+{
+  "manifestVersion": 2,
+  "id": "wecom-bridge",
+  "name": "企微会话桥",
+  "version": "0.1.0",
+  "description": "企业微信与 Orca Bot 的独立会话、即时插入与图片收发",
+  "engines": { "orca": ">=1.4.316" },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "worker.mjs",
+  "contributes": {
+    "panels": [{ "id": "wecom-bridge", "title": "企微会话桥", "icon": "bot", "entry": "panel.tsx", "ui": "components" }]
+  },
+  "capabilities": [{ "kind": "storage:own" }, { "kind": "secrets:own" }]
+}

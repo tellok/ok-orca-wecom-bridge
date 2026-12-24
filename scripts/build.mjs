@@ -1,0 +1,14 @@
+import { build } from 'esbuild';
+import { mkdir, copyFile } from 'node:fs/promises';
+await mkdir('dist', { recursive: true });
+await build({
+  entryPoints: ['src/worker.mjs'],
+  outfile: 'dist/worker.mjs',
+  platform: 'node',
+  target: 'node22',
+  format: 'esm',
+  bundle: true,
+  banner: { js: "import {createRequire} from 'node:module'; const require=createRequire(import.meta.url);" },
+  external: ['bufferutil', 'utf-8-validate'],
+});
+for (const file of ['orca-plugin.json', 'panel.tsx']) await copyFile('src/' + file, 'dist/' + file);

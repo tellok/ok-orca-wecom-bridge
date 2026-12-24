@@ -1,0 +1,146 @@
+import { WSClient } from '@wecom/aibot-node-sdk';
+import QRCode from 'qrcode';
+import { resolveBot, cli } from './session.mjs';
+import { bridge } from './delivery.mjs';
+const noop = () => {};
+let stop = noop;
+export function deactivate() {
+  stop();
+}
+async function api(query) {
+  const res = await fetch('https://work.weixin.qq.com/ai/qc/' + query, { signal: AbortSignal.timeout(9000) });
+  if (!res.ok) throw Error('企微请求失败');
+  return (await res.json()).data;
+}
+export default async function activate(orca) {
+  let connection,
+    qr,
+    warning = '',
+    closed = false;
+  const handle = (key, fn) =>
+    orca.panels.handle(key, async (arg) => {
+      try {
+        return await fn(arg);
+      } catch {
+        return { error: '操作失败，请检查网络、Bot 名称和 Orca 版本。' };
+      }
+    });
+  const disconnect = () => {
+    if (connection) {
+      const old = connection;
+      connection = null;
+      clearInterval(old.timer);
+      old.ws.disconnect();
+    }
+  };
+  stop = () => {
+    closed = true;
+    disconnect();
+    qr = null;
+  };
+  async function connect({ botId, secret, name }) {
+    const bot = await resolveBot(name);
+    if (!secret || !botId || closed) throw Error('凭证缺失');
+    disconnect();
+    const ws = new WSClient({ botId, secret, logger: { info: noop, debug: noop, warn: noop, error: noop } });
+    const current = { ws, name: bot.id, state: '正在连接' };
+    const alive = () => connection === current && !closed;
+    connection = current;
+    const router = bridge({ bot, account: botId, ws, storage: orca.storage, alive });
+    current.router = router;
+    await router.restore();
+    ws.on('authenticated', () => {
+      if (alive()) {
+        current.state = '在线';
+        warning = '';
+      }
+    });
+    ws.on('disconnected', () => {
+      if (alive() && !current.conflict) current.state = '连接中断';
+    });
+    ws.on('error', () => {
+      if (alive() && !current.conflict) current.state = '连接异常，请核对凭证';
+    });
+    ws.on('event.disconnected_event', () => {
+      if (alive()) {
+        current.conflict = true;
+        current.state = '连接冲突，请先停止重复连接';
+        ws.disconnect();
+      }
+    });
+    ws.on('message', (frame) => {
+      const b = frame.body;
+      if (alive() && b && (!b.aibotid || b.aibotid === botId) && ['text', 'image', 'mixed'].includes(b.msgtype))
+        router.receive(b).catch(() => {
+          warning = '有输入失败，请检查原会话';
+        });
+    });
+    if (!alive()) return;
+    current.timer = setInterval(() => {
+      if (!current.conflict && ws.isConnected) router.poll().catch(noop);
+    }, 1200);
+    ws.connect();
+  }
+  async function bind(args) {
+    await connect(args);
+    await orca.secrets.set('connection', JSON.stringify({ ...args, name: connection.name }));
+    return { message: '配置已保存，请刷新连接状态。' };
+  }
+  handle('rename', async ({ group, alias }) => {
+    if (!connection) throw Error();
+    await connection.router.rename(group, alias);
+    return { message: '群名已保存，刷新后可查看。' };
+  });
+  handle('status', async () => ({
+    groups: (await connection?.router.groups()) || [],
+    message: [connection?.state || '未连接', warning, ...(connection?.router.status() || [])]
+      .filter(Boolean)
+      .join('\n'),
+    bots: (await cli('bot', 'list')).bots.filter((b) => !b.paused).map((b) => ({ value: b.id, label: b.name })),
+  }));
+  handle('retry', async () => {
+    connection?.router.retry();
+    return { message: '已请求重试待发送消息' };
+  });
+  handle('stop', async () => {
+    disconnect();
+    qr = null;
+    await orca.secrets.delete('connection');
+    return { message: '已断开并清除凭证' };
+  });
+  handle('bind', (args) => {
+    qr = null;
+    return bind(args);
+  });
+  handle('qr', async (name) => {
+    const bot = await resolveBot(name);
+    const data = await api('generate?source=wecom_cli_external&plat=1');
+    if (!data?.scode || !data.auth_url) throw Error();
+    qr = { code: data.scode, name: bot.id };
+    return {
+      image: await QRCode.toDataURL(data.auth_url, { width: 320 }),
+      message: '请用手机企业微信扫码确认，然后点击完成绑定。',
+    };
+  });
+  handle('finish', async () => {
+    const pending = qr;
+    if (!pending) return { message: '请先获取二维码。' };
+    const data = await api('query_result?scode=' + encodeURIComponent(pending.code));
+    if (qr !== pending || !data) throw Error();
+    if (data.status !== 'success')
+      return {
+        message: /expire|cancel|fail|error/.test(data.status)
+          ? '已过期或取消，请重新获取。'
+          : '等待手机确认，请稍后再点完成绑定。',
+      };
+    qr = null;
+    return bind({ name: pending.name, botId: data.bot_info.botid, secret: data.bot_info.secret });
+  });
+  const saved = await orca.secrets.get('connection');
+  if (saved)
+    try {
+      await connect(JSON.parse(saved));
+    } catch {
+      warning = '恢复连接失败，请重新绑定';
+    }
+}

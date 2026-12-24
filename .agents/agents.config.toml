@@ -1,0 +1,3 @@
+[openspec]
+require_approval = true
+auto_commit = false
