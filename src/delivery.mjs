@@ -26,6 +26,7 @@ export function bridge({
   ws,
   storage,
   cache,
+  log = () => {},
   ensure = ensureRoom,
   send = sendNow,
   read = history,
@@ -54,43 +55,73 @@ export function bridge({
         const r = await storage.get(key);
         if (r.jobs.length) {
           if (r.outbox?.[0]?.inFlight) r.unknown = true;
+          log(r.unknown ? 'warn' : 'info', r.unknown ? 'outbox.unknown' : 'room.restored', {
+            room: r.key,
+            pending: r.jobs.length,
+          });
           r.retry = 0;
           active.set(r.key, r);
         }
       }
   }
   async function receive(b) {
+    const trace = { message: b.msgid, token: randomUUID() };
+    log('info', 'input.received', {
+      ...trace,
+      group: b.chattype === 'group',
+      quoted: !!b.quote,
+      image: b.msgtype === 'image',
+      video: b.msgtype === 'video',
+      mixed: b.msgtype === 'mixed',
+    });
     const info = route(bot, account, b);
     const key = info.key;
+    trace.room = key;
     const mid = hash(b.msgid);
     const start = Date.now();
     return serial(key, async () => {
       const r = active.get(key) || (await storage.get(prefix + key)) || { ...info, jobs: [], seen: [], sent: [] };
-      if (r.seen.includes(mid)) return;
+      if (r.seen.includes(mid)) return log('debug', 'input.duplicate', trace);
       errors.delete(key);
       if (!r.alias && (b.chatname || b.chat_name)) r.title = info.title;
-      const job = { token: randomUUID(), start };
+      const job = { token: trace.token, start };
+      log('debug', 'input.ready', { ...trace, pending: r.jobs.length, ms: Date.now() - start });
       const ack = setTimeout(
         () => {
-          if (alive() && !job.notified) post(ws, r.target, '正在处理中，完成后会在这里回复。').catch(() => {});
+          if (alive() && !job.notified)
+            post(ws, r.target, '正在处理中，完成后会在这里回复。').catch(() => log('warn', 'progress.failed', trace));
         },
         Math.max(0, 3000 - (Date.now() - start)),
       );
       ack.unref?.();
+      let stage = 'prepare';
       try {
         cache?.pin(job.token);
-        const text = await prepare(ws, b, job.token, { cache });
+        const text = await prepare(ws, b, job.token, { cache, log });
+        stage = 'session';
+        log('debug', 'session.ensure', { ...trace, existing: !!r.id });
         await ensure(bot, r);
         if (!alive()) throw Error('已断开');
         r.group = b.chattype === 'group';
         r.jobs.push(job);
         r.seen = [...r.seen.slice(-999), mid];
         active.set(key, r);
+        stage = 'persist';
         await save(r);
+        stage = 'send_now';
+        log('info', 'agent.send_now', { ...trace, pending: r.jobs.length, ms: Date.now() - start });
         const receipt = await send(r.id, text);
         if (receipt?.requestId) job.request = receipt.requestId;
+        log(job.request ? 'info' : 'warn', 'agent.submitted', {
+          ...trace,
+          request: job.request,
+          receipt: !!job.request,
+          ms: Date.now() - start,
+        });
+        stage = 'save_receipt';
         await save(r);
       } catch (e) {
+        log('error', 'input.failed.' + stage, { ...trace, ms: Date.now() - start, code: e?.code });
         clearTimeout(ack);
         if (cache && !r.jobs.includes(job)) await cache.release([job.token]).catch(() => {});
         errors.set(key, '输入未确认，请检查 Orca 与媒体权限');
@@ -119,6 +150,8 @@ export function bridge({
       if (!alive()) throw Error('连接已失效');
       item.attempts = (item.attempts || 0) + 1;
       item.lastAttempt = Date.now();
+      const trace = { token: item.token, room: r.key, attempt: item.attempts };
+      log('debug', 'outbox.sending', trace);
       item.inFlight = true;
       try {
         await save(r);
@@ -132,8 +165,14 @@ export function bridge({
       } catch (e) {
         if (/ack timeout|cancelled|ECONNRESET|socket hang up/i.test(e?.message || '')) r.unknown = true;
         else item.inFlight = false;
+        log('error', r.unknown ? 'outbox.unknown' : 'outbox.failed', {
+          ...trace,
+          code: e?.code,
+          ms: Date.now() - item.lastAttempt,
+        });
         throw e;
       }
+      log('info', 'outbox.sent', { ...trace, ms: Date.now() - item.lastAttempt });
       r.sent.push(item.id);
       r.outbox.shift();
       for (const j of r.jobs) j.notified = true;
@@ -172,14 +211,19 @@ export function bridge({
     if (r.unknown || polling.has(r.key) || !alive() || r.retry > Date.now() || locks.has(r.key) || !r.jobs.length)
       return;
     polling.add(r.key);
+    let stage = 'flush';
     try {
       const jobs = [...r.jobs];
       await drain(r);
-      const rows = await read(r.id, r.after, jobs);
+      const trace = { room: r.key, token: jobs[0].token, pending: jobs.length };
+      stage = 'history';
+      const rows = await read(r.id, r.after, jobs, undefined, undefined, (event) => log('debug', event, trace));
+      stage = 'outputs';
       const { result, turns } = outputs(
         rows,
         jobs.map((j) => j.token),
       );
+      log('debug', 'history.matched', { ...trace, rows: rows.length, turns: turns.length, outputs: result.length });
       const last = turns.at(-1);
       const finished =
         last && turns.every((t) => ['completed', 'failed', 'cancelled', 'interrupted'].includes(t.state));
@@ -222,11 +266,17 @@ export function bridge({
           time: Date.now(),
         });
       await serial(r.key, async () => {
+        stage = 'enqueue';
         if (batch.length) await enqueue(r, batch);
       });
+      stage = 'send';
       await drain(r);
+      stage = 'finish';
       if (!finished) {
-        if (Date.now() - jobs[0].start > 60000 && !last) errors.set(r.key, '未匹配到本轮输入，请核对会话');
+        if (Date.now() - jobs[0].start > 60000 && !last) {
+          if (!errors.has(r.key)) log('warn', 'history.unmatched', trace);
+          errors.set(r.key, '未匹配到本轮输入，请核对会话');
+        }
         return;
       }
       await serial(r.key, async () => {
@@ -238,13 +288,22 @@ export function bridge({
         }
         await save(next);
         Object.assign(r, next);
+        for (const job of done)
+          log('info', 'input.finished', { room: r.key, token: job.token, ms: Date.now() - job.start });
         if (!r.jobs.length) active.delete(r.key);
         errors.delete(r.key);
         if (cache) await cache.release(done.map((j) => j.token)).catch(() => errors.set(r.key, '缓存清理失败'));
       });
-    } catch {
+    } catch (error) {
+      log('warn', 'delivery.failed.' + stage, { room: r.key, token: r.jobs[0]?.token, code: error?.code });
       r.retry = Date.now() + Math.min(60000, 1000 * 2 ** Math.min(6, r.failures || 0));
       r.failures = (r.failures || 0) + 1;
+      log('warn', r.unknown ? 'delivery.paused' : 'delivery.retry', {
+        room: r.key,
+        token: r.jobs[0]?.token,
+        attempt: r.failures,
+        delay: r.retry - Date.now(),
+      });
       errors.set(r.key, r.unknown ? '回执不明，请核实后处理' : '读取或回传失败，自动重试中');
       await save(r).catch(() => {});
     } finally {

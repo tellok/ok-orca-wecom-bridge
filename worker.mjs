@@ -20605,7 +20605,7 @@ var require_websocket = __commonJS({
     var net = __require("net");
     var querystring = __require("querystring");
     var tls = __require("tls");
-    var { randomBytes, createHash: createHash3 } = __require("crypto");
+    var { randomBytes, createHash: createHash4 } = __require("crypto");
     var { Duplex, Readable } = __require("stream");
     var { URL: URL2 } = __require("url");
     var PerMessageDeflate = require_permessage_deflate();
@@ -21312,8 +21312,8 @@ var require_websocket = __commonJS({
           abortHandshake(websocket, socket, "Invalid Upgrade header");
           return;
         }
-        const digest = createHash3("sha1").update(key2 + GUID).digest("base64");
-        if (res.headers["sec-websocket-accept"] !== digest) {
+        const digest2 = createHash4("sha1").update(key2 + GUID).digest("base64");
+        if (res.headers["sec-websocket-accept"] !== digest2) {
           abortHandshake(websocket, socket, "Invalid Sec-WebSocket-Accept header");
           return;
         }
@@ -21697,7 +21697,7 @@ var require_websocket_server = __commonJS({
     var EventEmitter = __require("events");
     var http = __require("http");
     var { Duplex } = __require("stream");
-    var { createHash: createHash3 } = __require("crypto");
+    var { createHash: createHash4 } = __require("crypto");
     var extension = require_extension();
     var PerMessageDeflate = require_permessage_deflate();
     var subprotocol = require_subprotocol();
@@ -22011,12 +22011,12 @@ var require_websocket_server = __commonJS({
           );
         }
         if (this._state > RUNNING) return abortHandshake(socket, 503);
-        const digest = createHash3("sha1").update(key2 + GUID).digest("base64");
+        const digest2 = createHash4("sha1").update(key2 + GUID).digest("base64");
         const headers = [
           "HTTP/1.1 101 Switching Protocols",
           "Upgrade: websocket",
           "Connection: Upgrade",
-          `Sec-WebSocket-Accept: ${digest}`
+          `Sec-WebSocket-Accept: ${digest2}`
         ];
         const ws = new this.options.WebSocket(null, void 0, this.options);
         if (protocols.size) {
@@ -27962,6 +27962,61 @@ var require_lib = __commonJS({
   }
 });
 
+// src/diagnostics.mjs
+import { createHash } from "node:crypto";
+var levels = ["debug", "info", "warn", "error", "off"];
+var levelKey = "diagnosticLevel";
+var digest = (value) => createHash("sha256").update(value).digest("hex").slice(0, 12);
+async function diagnostics(orca) {
+  let level = "info";
+  function log(severity, event, fields = {}) {
+    if (levels.indexOf(severity) < levels.indexOf(level) || severity === "off") return;
+    try {
+      const entry = { level: severity, event };
+      for (const field of ["room", "token", "message", "request"]) {
+        if (typeof fields[field] === "string") entry[field === "token" ? "trace" : field] = digest(fields[field]);
+      }
+      for (const field of [
+        "ms",
+        "pending",
+        "rows",
+        "turns",
+        "outputs",
+        "attempt",
+        "bytes",
+        "frames",
+        "delay",
+        "code"
+      ]) {
+        if (Number.isSafeInteger(fields[field])) entry[field] = fields[field];
+      }
+      for (const field of ["group", "quoted", "existing", "receipt", "video", "image", "mixed"]) {
+        if (typeof fields[field] === "boolean") entry[field] = fields[field];
+      }
+      orca.log(JSON.stringify(entry));
+    } catch {
+    }
+  }
+  try {
+    const saved = await orca.storage.get(levelKey);
+    if (levels.includes(saved)) level = saved;
+  } catch {
+    log("warn", "level.read_failed");
+  }
+  return {
+    log,
+    get level() {
+      return level;
+    },
+    async configure(value) {
+      if (!levels.includes(value)) return { error: "\u65E0\u6548\u7684\u65E5\u5FD7\u7B49\u7EA7", logLevel: level };
+      await orca.storage.set(levelKey, value);
+      level = value;
+      return { message: "\u5F53\u524D\u65E5\u5FD7\u7B49\u7EA7\uFF1A" + level, logLevel: level };
+    }
+  };
+}
+
 // src/cache.mjs
 import { lstat, mkdir, readdir, realpath, rmdir, unlink, utimes, writeFile } from "node:fs/promises";
 import { join, dirname } from "node:path";
@@ -28284,7 +28339,7 @@ import { join as join4 } from "node:path";
 import { homedir as homedir2 } from "node:os";
 import { mkdir as mkdir3, writeFile as writeFile4, readdir as readdir2, open, realpath as realpath2 } from "node:fs/promises";
 import { constants } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash as createHash2 } from "node:crypto";
 var base = join4(homedir2(), ".orca", "wecom-bridge");
 var folder = (token) => join4(base, token, "out");
 var items = (x) => Array.isArray(x?.mixed?.msg_item) ? x.mixed.msg_item : [x];
@@ -28297,7 +28352,8 @@ function format(buf) {
   if (buf.toString("ascii", 8, 12) === "WEBP") return "webp";
   throw Error("\u672A\u77E5\u56FE\u7247");
 }
-async function prompt(ws, b, token, { video = downloadVideo, preview = previews, cache } = {}) {
+async function prompt(ws, b, token, { video = downloadVideo, preview = previews, cache, log = () => {
+} } = {}) {
   const out = folder(token);
   await mkdir3(out, { recursive: true, mode: 448 });
   const store = (path, data) => cache ? cache.write(token, path, data) : writeFile4(path, data, { mode: 384, flag: "wx" });
@@ -28321,19 +28377,29 @@ async function prompt(ws, b, token, { video = downloadVideo, preview = previews,
         if (!part[type] && part.msgtype !== type) continue;
         count++;
         const media = part[type], title = type === "video" ? "\u89C6\u9891" : "\u56FE\u7247";
+        const trace = { token, video: type === "video", image: type === "image", quoted: source === b.quote };
+        const started = Date.now();
+        log("debug", "media.start", trace);
         try {
           const url = mediaUrl(media?.url);
           const { buffer, ext } = type === "video" ? await video(media) : await ws.downloadFile(url, media.aeskey);
           const path = join4(base, token, ++i + "." + (type === "video" ? ext : format(buffer)));
           await store(path, buffer);
+          log("info", "media.saved", { ...trace, bytes: buffer.length, ms: Date.now() - started });
           if (type === "image") {
             lines.push("\u8BF7\u8BFB\u53D6\u56FE\u7247 " + path);
             continue;
           }
           lines.push("\u89C6\u9891\u539F\u4EF6 " + path + "\u3002\u8BF7\u6309\u672C\u6B21\u95EE\u9898\u5206\u6790\uFF0C\u4E0D\u80FD\u8BFB\u53D6\u65F6\u5982\u5B9E\u8BF4\u660E\u3002");
           const frames = await preview(path, store).catch(() => []);
+          log("debug", "media.preview", { ...trace, frames: frames.length });
           if (frames.length) lines.push("\u6309\u65F6\u95F4\u987A\u5E8F\u62BD\u53D6\u7684\u90E8\u5206\u753B\u9762\uFF0C\u4E0D\u542B\u97F3\u9891\uFF0C\u4E0D\u80FD\u4EE3\u8868\u89C6\u9891\u5168\u90E8\u5185\u5BB9\uFF1A", ...frames);
         } catch (error) {
+          log(
+            "warn",
+            error instanceof CacheFull ? "media.full" : error instanceof TooLarge ? "media.large" : "media.failed",
+            { ...trace, ms: Date.now() - started }
+          );
           if (error instanceof CacheFull) {
             lines.push(title + "\u672A\u7F13\u5B58\uFF0C\u5269\u4F59\u7F13\u5B58\u7A7A\u95F4\u4E0D\u8DB3\u3002\u8BF7\u544A\u77E5\u7528\u6237\u7A0D\u540E\u91CD\u53D1\u6216\u63D0\u9AD8\u63D2\u4EF6\u7F13\u5B58\u4E0A\u9650\uFF0C\u4E0D\u8981\u731C\u6D4B\u5185\u5BB9\u3002");
             continue;
@@ -28373,13 +28439,13 @@ async function attachment(token, name, kind) {
     await file.close();
   }
 }
-async function upload(ws, target, token, name, kind = "image", digest) {
+async function upload(ws, target, token, name, kind = "image", digest2) {
   const buf = await attachment(token, name, kind);
-  if (digest && checksum(buf) !== digest) throw Error("\u9644\u4EF6\u5DF2\u53D8\u66F4");
+  if (digest2 && checksum(buf) !== digest2) throw Error("\u9644\u4EF6\u5DF2\u53D8\u66F4");
   const media = await ws.uploadMedia(buf, { type: kind, filename: kind === "file" ? name : "result." + format(buf) });
   await ws.sendMediaMessage(target, kind, media.media_id);
 }
-var checksum = (buf) => createHash("sha256").update(buf).digest("hex");
+var checksum = (buf) => createHash2("sha256").update(buf).digest("hex");
 
 // src/worker.mjs
 var import_aibot_node_sdk2 = __toESM(require_index_cjs(), 1);
@@ -28391,9 +28457,9 @@ import { promisify as promisify2 } from "node:util";
 import { homedir as homedir3 } from "node:os";
 import { join as join5 } from "node:path";
 import { readFile as readFile2, readdir as readdir3 } from "node:fs/promises";
-import { createHash as createHash2 } from "node:crypto";
+import { createHash as createHash3 } from "node:crypto";
 var run2 = promisify2(execFile2);
-var hash = (...args) => createHash2("sha256").update(JSON.stringify(args)).digest("hex");
+var hash = (...args) => createHash3("sha256").update(JSON.stringify(args)).digest("hex");
 async function cli(...args) {
   const { stdout } = await run2(
     process.env.ORCA_CLI_COMMAND || "/Applications/Orca.app/Contents/Resources/bin/orca",
@@ -28499,15 +28565,21 @@ async function journal(id, after = 0) {
 }
 
 // src/history.mjs
-async function history(id, after, jobs, call = cli, fallback = journal) {
+async function history(id, after, jobs, call = cli, fallback = journal, report = () => {
+}) {
+  let stage = jobs.length !== 1 ? "multiple" : "no_receipt";
   try {
     if (jobs.length !== 1 || !jobs[0].request) throw Error();
     const { token, request } = jobs[0];
+    stage = "wait";
     const receipt = await call("agent", "wait", request, "--timeout", "1");
+    stage = receipt?.turn === "shared" ? "shared" : "receipt";
     if (!receipt || receipt.requestId !== request || receipt.orcaSessionId !== id || receipt.turn === "shared" || !["done", "timed_out"].includes(receipt.status))
       throw Error();
+    stage = "read";
     const data = await call("agent", "read", id, "--limit", "100");
     if (data.orcaSessionId !== id) throw Error();
+    stage = "entries";
     const start = data.entries.findIndex((e) => e.role === "user" && e.text?.startsWith("[wecom:" + token + "]"));
     const entries = data.entries.slice(start + 1);
     if (start < 0 || entries.some(
@@ -28517,12 +28589,14 @@ async function history(id, after, jobs, call = cli, fallback = journal) {
     const done = receipt?.status === "done" && receipt.outcome === "success" && receipt.turn === "own" && data.state === "done";
     if (!done && data.state !== "working") throw Error();
     if (done && entries.at(-1)?.role !== "assistant") throw Error();
+    report(done ? "history.cli_done" : "history.cli_working");
     return [
       { kind: "message", role: "user", id: "input", text: data.entries[start].text, ordinal: 1 },
       { kind: "turn", id: token, opener: "input", state: done ? "completed" : "running", ordinal: 2 },
       ...entries.map((e, i) => ({ ...e, id: "cli-" + i, parent: token, ordinal: i + 3 }))
     ];
   } catch {
+    report("history.fallback." + stage);
     return fallback(id, after);
   }
 }
@@ -28552,6 +28626,8 @@ function bridge({
   ws,
   storage,
   cache,
+  log = () => {
+  },
   ensure = ensureRoom,
   send = sendNow,
   read = history,
@@ -28578,44 +28654,73 @@ function bridge({
         const r = await storage.get(key2);
         if (r.jobs.length) {
           if (r.outbox?.[0]?.inFlight) r.unknown = true;
+          log(r.unknown ? "warn" : "info", r.unknown ? "outbox.unknown" : "room.restored", {
+            room: r.key,
+            pending: r.jobs.length
+          });
           r.retry = 0;
           active.set(r.key, r);
         }
       }
   }
   async function receive(b) {
+    const trace = { message: b.msgid, token: randomUUID2() };
+    log("info", "input.received", {
+      ...trace,
+      group: b.chattype === "group",
+      quoted: !!b.quote,
+      image: b.msgtype === "image",
+      video: b.msgtype === "video",
+      mixed: b.msgtype === "mixed"
+    });
     const info = route(bot, account, b);
     const key2 = info.key;
+    trace.room = key2;
     const mid = hash(b.msgid);
     const start = Date.now();
     return serial(key2, async () => {
       const r = active.get(key2) || await storage.get(prefix + key2) || { ...info, jobs: [], seen: [], sent: [] };
-      if (r.seen.includes(mid)) return;
+      if (r.seen.includes(mid)) return log("debug", "input.duplicate", trace);
       errors.delete(key2);
       if (!r.alias && (b.chatname || b.chat_name)) r.title = info.title;
-      const job = { token: randomUUID2(), start };
+      const job = { token: trace.token, start };
+      log("debug", "input.ready", { ...trace, pending: r.jobs.length, ms: Date.now() - start });
       const ack = setTimeout(
         () => {
-          if (alive() && !job.notified) post(ws, r.target, "\u6B63\u5728\u5904\u7406\u4E2D\uFF0C\u5B8C\u6210\u540E\u4F1A\u5728\u8FD9\u91CC\u56DE\u590D\u3002").catch(() => {
-          });
+          if (alive() && !job.notified)
+            post(ws, r.target, "\u6B63\u5728\u5904\u7406\u4E2D\uFF0C\u5B8C\u6210\u540E\u4F1A\u5728\u8FD9\u91CC\u56DE\u590D\u3002").catch(() => log("warn", "progress.failed", trace));
         },
         Math.max(0, 3e3 - (Date.now() - start))
       );
       ack.unref?.();
+      let stage = "prepare";
       try {
         cache?.pin(job.token);
-        const text = await prepare(ws, b, job.token, { cache });
+        const text = await prepare(ws, b, job.token, { cache, log });
+        stage = "session";
+        log("debug", "session.ensure", { ...trace, existing: !!r.id });
         await ensure(bot, r);
         if (!alive()) throw Error("\u5DF2\u65AD\u5F00");
         r.group = b.chattype === "group";
         r.jobs.push(job);
         r.seen = [...r.seen.slice(-999), mid];
         active.set(key2, r);
+        stage = "persist";
         await save(r);
+        stage = "send_now";
+        log("info", "agent.send_now", { ...trace, pending: r.jobs.length, ms: Date.now() - start });
         const receipt = await send(r.id, text);
         if (receipt?.requestId) job.request = receipt.requestId;
+        log(job.request ? "info" : "warn", "agent.submitted", {
+          ...trace,
+          request: job.request,
+          receipt: !!job.request,
+          ms: Date.now() - start
+        });
+        stage = "save_receipt";
         await save(r);
       } catch (e) {
+        log("error", "input.failed." + stage, { ...trace, ms: Date.now() - start, code: e?.code });
         clearTimeout(ack);
         if (cache && !r.jobs.includes(job)) await cache.release([job.token]).catch(() => {
         });
@@ -28644,6 +28749,8 @@ function bridge({
       if (!alive()) throw Error("\u8FDE\u63A5\u5DF2\u5931\u6548");
       item.attempts = (item.attempts || 0) + 1;
       item.lastAttempt = Date.now();
+      const trace = { token: item.token, room: r.key, attempt: item.attempts };
+      log("debug", "outbox.sending", trace);
       item.inFlight = true;
       try {
         await save(r);
@@ -28657,8 +28764,14 @@ function bridge({
       } catch (e) {
         if (/ack timeout|cancelled|ECONNRESET|socket hang up/i.test(e?.message || "")) r.unknown = true;
         else item.inFlight = false;
+        log("error", r.unknown ? "outbox.unknown" : "outbox.failed", {
+          ...trace,
+          code: e?.code,
+          ms: Date.now() - item.lastAttempt
+        });
         throw e;
       }
+      log("info", "outbox.sent", { ...trace, ms: Date.now() - item.lastAttempt });
       r.sent.push(item.id);
       r.outbox.shift();
       for (const j of r.jobs) j.notified = true;
@@ -28677,8 +28790,8 @@ function bridge({
         const key2 = hash(token, text.trim());
         batch = split(text.trim()).map((text2, i) => ({ id: hash(key2, 0, i), text: text2, time, token }));
       } else if (["image", "file"].includes(kind) && typeof name === "string" && name.length <= 180) {
-        const digest = checksum(await attachment(token, name, kind));
-        batch = [{ id: token + name, kind, token, name, digest, time }];
+        const digest2 = checksum(await attachment(token, name, kind));
+        batch = [{ id: token + name, kind, token, name, digest: digest2, time }];
       } else return null;
       const original = job.echoes;
       job.echoes = [...original || []];
@@ -28697,14 +28810,19 @@ function bridge({
     if (r.unknown || polling.has(r.key) || !alive() || r.retry > Date.now() || locks.has(r.key) || !r.jobs.length)
       return;
     polling.add(r.key);
+    let stage = "flush";
     try {
       const jobs = [...r.jobs];
       await drain(r);
-      const rows = await read(r.id, r.after, jobs);
+      const trace = { room: r.key, token: jobs[0].token, pending: jobs.length };
+      stage = "history";
+      const rows = await read(r.id, r.after, jobs, void 0, void 0, (event) => log("debug", event, trace));
+      stage = "outputs";
       const { result, turns } = outputs(
         rows,
         jobs.map((j) => j.token)
       );
+      log("debug", "history.matched", { ...trace, rows: rows.length, turns: turns.length, outputs: result.length });
       const last = turns.at(-1);
       const finished = last && turns.every((t) => ["completed", "failed", "cancelled", "interrupted"].includes(t.state));
       const end = finished ? rows.reduce((n, x) => x.parent === last.id || x.id === last.id ? Math.max(n, x.ordinal) : n, 0) : 0;
@@ -28743,11 +28861,17 @@ function bridge({
           time: Date.now()
         });
       await serial(r.key, async () => {
+        stage = "enqueue";
         if (batch.length) await enqueue(r, batch);
       });
+      stage = "send";
       await drain(r);
+      stage = "finish";
       if (!finished) {
-        if (Date.now() - jobs[0].start > 6e4 && !last) errors.set(r.key, "\u672A\u5339\u914D\u5230\u672C\u8F6E\u8F93\u5165\uFF0C\u8BF7\u6838\u5BF9\u4F1A\u8BDD");
+        if (Date.now() - jobs[0].start > 6e4 && !last) {
+          if (!errors.has(r.key)) log("warn", "history.unmatched", trace);
+          errors.set(r.key, "\u672A\u5339\u914D\u5230\u672C\u8F6E\u8F93\u5165\uFF0C\u8BF7\u6838\u5BF9\u4F1A\u8BDD");
+        }
         return;
       }
       await serial(r.key, async () => {
@@ -28759,13 +28883,22 @@ function bridge({
         }
         await save(next);
         Object.assign(r, next);
+        for (const job of done)
+          log("info", "input.finished", { room: r.key, token: job.token, ms: Date.now() - job.start });
         if (!r.jobs.length) active.delete(r.key);
         errors.delete(r.key);
         if (cache) await cache.release(done.map((j) => j.token)).catch(() => errors.set(r.key, "\u7F13\u5B58\u6E05\u7406\u5931\u8D25"));
       });
-    } catch {
+    } catch (error) {
+      log("warn", "delivery.failed." + stage, { room: r.key, token: r.jobs[0]?.token, code: error?.code });
       r.retry = Date.now() + Math.min(6e4, 1e3 * 2 ** Math.min(6, r.failures || 0));
       r.failures = (r.failures || 0) + 1;
+      log("warn", r.unknown ? "delivery.paused" : "delivery.retry", {
+        room: r.key,
+        token: r.jobs[0]?.token,
+        attempt: r.failures,
+        delay: r.retry - Date.now()
+      });
       errors.set(r.key, r.unknown ? "\u56DE\u6267\u4E0D\u660E\uFF0C\u8BF7\u6838\u5B9E\u540E\u5904\u7406" : "\u8BFB\u53D6\u6216\u56DE\u4F20\u5931\u8D25\uFF0C\u81EA\u52A8\u91CD\u8BD5\u4E2D");
       await save(r).catch(() => {
       });
@@ -28840,9 +28973,20 @@ async function api(query) {
 }
 async function activate(orca) {
   let connection, qr, warning = "", closed = false;
+  const diagnostic = await diagnostics(orca);
+  const { log } = diagnostic;
+  log("info", "worker.started");
+  const status = async (text, tone = "neutral") => {
+    try {
+      await orca.host.call("statusBar.update", { id: "connection", text: "WeCom Bridge \xB7 " + text, tone });
+    } catch {
+      log("warn", "status.update_failed");
+    }
+  };
   const cache = await mediaCache(base, orca.storage);
   const sweep = setInterval(
     () => cache.sweep().catch(() => {
+      log("warn", "cache.sweep_failed");
       warning = "\u7F13\u5B58\u6E05\u7406\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u76EE\u5F55\u6743\u9650";
     }),
     6e4
@@ -28851,6 +28995,7 @@ async function activate(orca) {
     try {
       return await fn(arg);
     } catch {
+      log("error", "panel." + key2 + "_failed");
       return { error: "\u64CD\u4F5C\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u7F51\u7EDC\u3001Bot \u540D\u79F0\u548C Orca \u7248\u672C\u3002" };
     }
   });
@@ -28858,6 +29003,7 @@ async function activate(orca) {
     if (connection) {
       const old = connection;
       connection = null;
+      log("info", "connection.closed");
       clearInterval(old.timer);
       old.close?.();
       old.ws.disconnect();
@@ -28865,9 +29011,10 @@ async function activate(orca) {
   };
   const subscription = orca.events.on("agent.status.changed", (event) => {
     const c = connection;
-    if (c?.ws.isConnected && !c.conflict) c.router.event(event).catch(noop);
+    if (c?.ws.isConnected && !c.conflict) c.router.event(event).catch(() => log("warn", "event.failed"));
   });
   stop = () => {
+    log("info", "worker.stopped");
     subscription?.dispose();
     clearInterval(sweep);
     closed = true;
@@ -28882,7 +29029,9 @@ async function activate(orca) {
     const current = { ws, name: bot.id, state: "\u6B63\u5728\u8FDE\u63A5" };
     const alive = () => connection === current && !closed;
     connection = current;
-    const router = bridge({ bot, account: botId, ws, storage: orca.storage, cache, alive });
+    log("info", "connection.start");
+    void status("\u8FDE\u63A5\u4E2D");
+    const router = bridge({ bot, account: botId, ws, storage: orca.storage, cache, alive, log });
     current.router = router;
     await router.restore();
     try {
@@ -28892,38 +29041,23 @@ async function activate(orca) {
         return;
       }
     } catch {
+      log("warn", "mcp.unavailable");
       warning = "MCP \u672C\u673A\u901A\u9053\u4E0D\u53EF\u7528\uFF0C\u81EA\u52A8\u56DE\u4F20\u4ECD\u53EF\u7528";
     }
-    ws.on("authenticated", () => {
-      if (alive()) {
-        current.state = "\u5728\u7EBF";
-        router.poll().catch(noop);
+    observeConnection(current, {
+      botId,
+      alive,
+      log,
+      status,
+      onInputError: () => {
+        warning = "\u6709\u8F93\u5165\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u539F\u4F1A\u8BDD";
       }
-    });
-    ws.on("disconnected", () => {
-      if (alive() && !current.conflict) current.state = "\u8FDE\u63A5\u4E2D\u65AD";
-    });
-    ws.on("error", () => {
-      if (alive() && !current.conflict) current.state = "\u8FDE\u63A5\u5F02\u5E38\uFF0C\u8BF7\u6838\u5BF9\u51ED\u8BC1";
-    });
-    ws.on("event.disconnected_event", () => {
-      if (alive()) {
-        current.conflict = true;
-        current.state = "\u8FDE\u63A5\u51B2\u7A81\uFF0C\u8BF7\u5148\u505C\u6B62\u91CD\u590D\u8FDE\u63A5";
-        ws.disconnect();
-      }
-    });
-    ws.on("message", (frame) => {
-      const b = frame.body;
-      if (alive() && b && (!b.aibotid || b.aibotid === botId) && acceptsMessage(b))
-        router.receive(b).catch(() => {
-          warning = "\u6709\u8F93\u5165\u5931\u8D25\uFF0C\u8BF7\u68C0\u67E5\u539F\u4F1A\u8BDD";
-        });
     });
     if (!alive()) return;
     let count = 0;
     current.timer = setInterval(() => {
-      if (!current.conflict && ws.isConnected) (++count % 6 === 0 ? router.poll() : router.flush()).catch(noop);
+      if (!current.conflict && ws.isConnected)
+        (++count % 6 === 0 ? router.poll() : router.flush()).catch(() => log("warn", "poll.failed"));
     }, 1e3);
     ws.connect();
   }
@@ -28965,7 +29099,9 @@ async function activate(orca) {
     if (!validLimit(value)) return { error: "\u7F13\u5B58\u4E0A\u9650\u8BF7\u8F93\u5165 1 \u81F3 102400 \u7684\u6574\u6570\uFF0C\u5355\u4F4D MiB\u3002" };
     return { ...summary(await cache.resize(value)), message: "\u5DF2\u5E94\u7528\u7F13\u5B58\u4E0A\u9650\u3002" };
   });
+  handle("logLevel", (value) => diagnostic.configure(value));
   handle("status", async () => ({
+    logLevel: diagnostic.level,
     ...summary(await cache.stats()),
     pending: connection?.router.unknown() || [],
     groups: await connection?.router.groups() || [],
@@ -28979,6 +29115,7 @@ async function activate(orca) {
   handle("stop", async () => {
     disconnect();
     qr = null;
+    void status("\u672A\u8FDE\u63A5");
     await orca.secrets.delete("connection");
     return { message: "\u5DF2\u65AD\u5F00\u5E76\u6E05\u9664\u51ED\u8BC1" };
   });
@@ -29009,20 +29146,68 @@ async function activate(orca) {
     return bind({ name: pending.name, botId: data.bot_info.botid, secret: data.bot_info.secret });
   });
   const saved = await orca.secrets.get("connection");
+  if (!saved) void status("\u672A\u8FDE\u63A5");
   if (saved)
     try {
       await connect(JSON.parse(saved));
     } catch {
+      log("error", "connection.restore_failed");
+      void status("\u6062\u590D\u5931\u8D25", "danger");
       warning = "\u6062\u590D\u8FDE\u63A5\u5931\u8D25\uFF0C\u8BF7\u91CD\u65B0\u7ED1\u5B9A";
     }
 }
 function acceptsMessage(b) {
   return ["text", "image", "mixed", "video"].includes(b?.msgtype);
 }
+function observeConnection(current, { botId, alive, log, status, onInputError }) {
+  const { ws, router } = current;
+  const change = (state, label, tone, severity, event, code) => {
+    current.state = state;
+    log(severity, event, { code });
+    void status(label, tone);
+  };
+  ws.on("authenticated", () => {
+    if (alive() && !current.conflict) {
+      change("\u5728\u7EBF", "\u5728\u7EBF", "success", "info", "connection.online");
+      router.poll().catch(() => log("warn", "poll.failed"));
+    }
+  });
+  ws.on("reconnecting", (attempt) => {
+    if (!alive() || current.conflict) return;
+    current.state = "\u6B63\u5728\u91CD\u8FDE";
+    log("warn", "connection.reconnecting", { attempt });
+    void status("\u91CD\u8FDE\u4E2D", "warning");
+  });
+  ws.on("disconnected", () => {
+    if (alive() && !current.conflict) change("\u8FDE\u63A5\u4E2D\u65AD", "\u4E2D\u65AD", "warning", "warn", "connection.lost");
+  });
+  ws.on("error", (error) => {
+    if (alive() && !current.conflict)
+      change("\u8FDE\u63A5\u5F02\u5E38\uFF0C\u8BF7\u6838\u5BF9\u51ED\u8BC1", "\u5F02\u5E38", "danger", "error", "connection.error", error?.code);
+  });
+  ws.on("event.disconnected_event", () => {
+    if (alive()) {
+      current.conflict = true;
+      change("\u8FDE\u63A5\u51B2\u7A81\uFF0C\u8BF7\u5148\u505C\u6B62\u91CD\u590D\u8FDE\u63A5", "\u8FDE\u63A5\u51B2\u7A81", "danger", "error", "connection.conflict");
+      ws.disconnect();
+    }
+  });
+  ws.on("message", (frame) => {
+    const b = frame?.body;
+    if (!alive() || current.conflict) return log("debug", "input.inactive");
+    if (b?.aibotid && b.aibotid !== botId) return log("warn", "input.wrong_bot");
+    if (!acceptsMessage(b)) return log("warn", "input.unsupported", { message: b?.msgid });
+    router.receive(b).catch(() => {
+      log("warn", "input.rejected", { message: b.msgid });
+      onInputError();
+    });
+  });
+}
 export {
   acceptsMessage,
   deactivate,
-  activate as default
+  activate as default,
+  observeConnection
 };
 /*! Bundled license information:
 

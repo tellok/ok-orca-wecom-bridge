@@ -1,3 +1,4 @@
+import { diagnostics } from './diagnostics.mjs';
 import { mediaCache, validLimit, MiB } from './cache.mjs';
 import { listen } from './ipc.mjs';
 import { copyFile, mkdir } from 'node:fs/promises';
@@ -22,10 +23,21 @@ export default async function activate(orca) {
     qr,
     warning = '',
     closed = false;
+  const diagnostic = await diagnostics(orca);
+  const { log } = diagnostic;
+  log('info', 'worker.started');
+  const status = async (text, tone = 'neutral') => {
+    try {
+      await orca.host.call('statusBar.update', { id: 'connection', text: 'WeCom Bridge · ' + text, tone });
+    } catch {
+      log('warn', 'status.update_failed');
+    }
+  };
   const cache = await mediaCache(base, orca.storage);
   const sweep = setInterval(
     () =>
       cache.sweep().catch(() => {
+        log('warn', 'cache.sweep_failed');
         warning = '缓存清理失败，请检查目录权限';
       }),
     60000,
@@ -35,6 +47,7 @@ export default async function activate(orca) {
       try {
         return await fn(arg);
       } catch {
+        log('error', 'panel.' + key + '_failed');
         return { error: '操作失败，请检查网络、Bot 名称和 Orca 版本。' };
       }
     });
@@ -42,6 +55,7 @@ export default async function activate(orca) {
     if (connection) {
       const old = connection;
       connection = null;
+      log('info', 'connection.closed');
       clearInterval(old.timer);
       old.close?.();
       old.ws.disconnect();
@@ -49,9 +63,10 @@ export default async function activate(orca) {
   };
   const subscription = orca.events.on('agent.status.changed', (event) => {
     const c = connection;
-    if (c?.ws.isConnected && !c.conflict) c.router.event(event).catch(noop);
+    if (c?.ws.isConnected && !c.conflict) c.router.event(event).catch(() => log('warn', 'event.failed'));
   });
   stop = () => {
+    log('info', 'worker.stopped');
     subscription?.dispose();
     clearInterval(sweep);
 
@@ -67,7 +82,9 @@ export default async function activate(orca) {
     const current = { ws, name: bot.id, state: '正在连接' };
     const alive = () => connection === current && !closed;
     connection = current;
-    const router = bridge({ bot, account: botId, ws, storage: orca.storage, cache, alive });
+    log('info', 'connection.start');
+    void status('连接中');
+    const router = bridge({ bot, account: botId, ws, storage: orca.storage, cache, alive, log });
     current.router = router;
     await router.restore();
     try {
@@ -77,39 +94,24 @@ export default async function activate(orca) {
         return;
       }
     } catch {
+      log('warn', 'mcp.unavailable');
       warning = 'MCP 本机通道不可用，自动回传仍可用';
     }
 
-    ws.on('authenticated', () => {
-      if (alive()) {
-        current.state = '在线';
-        router.poll().catch(noop);
-      }
-    });
-    ws.on('disconnected', () => {
-      if (alive() && !current.conflict) current.state = '连接中断';
-    });
-    ws.on('error', () => {
-      if (alive() && !current.conflict) current.state = '连接异常，请核对凭证';
-    });
-    ws.on('event.disconnected_event', () => {
-      if (alive()) {
-        current.conflict = true;
-        current.state = '连接冲突，请先停止重复连接';
-        ws.disconnect();
-      }
-    });
-    ws.on('message', (frame) => {
-      const b = frame.body;
-      if (alive() && b && (!b.aibotid || b.aibotid === botId) && acceptsMessage(b))
-        router.receive(b).catch(() => {
-          warning = '有输入失败，请检查原会话';
-        });
+    observeConnection(current, {
+      botId,
+      alive,
+      log,
+      status,
+      onInputError: () => {
+        warning = '有输入失败，请检查原会话';
+      },
     });
     if (!alive()) return;
     let count = 0;
     current.timer = setInterval(() => {
-      if (!current.conflict && ws.isConnected) (++count % 6 === 0 ? router.poll() : router.flush()).catch(noop);
+      if (!current.conflict && ws.isConnected)
+        (++count % 6 === 0 ? router.poll() : router.flush()).catch(() => log('warn', 'poll.failed'));
     }, 1000);
     ws.connect();
   }
@@ -159,7 +161,9 @@ export default async function activate(orca) {
     if (!validLimit(value)) return { error: '缓存上限请输入 1 至 102400 的整数，单位 MiB。' };
     return { ...summary(await cache.resize(value)), message: '已应用缓存上限。' };
   });
+  handle('logLevel', (value) => diagnostic.configure(value));
   handle('status', async () => ({
+    logLevel: diagnostic.level,
     ...summary(await cache.stats()),
     pending: connection?.router.unknown() || [],
     groups: (await connection?.router.groups()) || [],
@@ -175,6 +179,7 @@ export default async function activate(orca) {
   handle('stop', async () => {
     disconnect();
     qr = null;
+    void status('未连接');
     await orca.secrets.delete('connection');
     return { message: '已断开并清除凭证' };
   });
@@ -207,14 +212,62 @@ export default async function activate(orca) {
     return bind({ name: pending.name, botId: data.bot_info.botid, secret: data.bot_info.secret });
   });
   const saved = await orca.secrets.get('connection');
+  if (!saved) void status('未连接');
   if (saved)
     try {
       await connect(JSON.parse(saved));
     } catch {
+      log('error', 'connection.restore_failed');
+      void status('恢复失败', 'danger');
       warning = '恢复连接失败，请重新绑定';
     }
 }
 
 export function acceptsMessage(b) {
   return ['text', 'image', 'mixed', 'video'].includes(b?.msgtype);
+}
+
+export function observeConnection(current, { botId, alive, log, status, onInputError }) {
+  const { ws, router } = current;
+  const change = (state, label, tone, severity, event, code) => {
+    current.state = state;
+    log(severity, event, { code });
+    void status(label, tone);
+  };
+  ws.on('authenticated', () => {
+    if (alive() && !current.conflict) {
+      change('在线', '在线', 'success', 'info', 'connection.online');
+      router.poll().catch(() => log('warn', 'poll.failed'));
+    }
+  });
+  ws.on('reconnecting', (attempt) => {
+    if (!alive() || current.conflict) return;
+    current.state = '正在重连';
+    log('warn', 'connection.reconnecting', { attempt });
+    void status('重连中', 'warning');
+  });
+  ws.on('disconnected', () => {
+    if (alive() && !current.conflict) change('连接中断', '中断', 'warning', 'warn', 'connection.lost');
+  });
+  ws.on('error', (error) => {
+    if (alive() && !current.conflict)
+      change('连接异常，请核对凭证', '异常', 'danger', 'error', 'connection.error', error?.code);
+  });
+  ws.on('event.disconnected_event', () => {
+    if (alive()) {
+      current.conflict = true;
+      change('连接冲突，请先停止重复连接', '连接冲突', 'danger', 'error', 'connection.conflict');
+      ws.disconnect();
+    }
+  });
+  ws.on('message', (frame) => {
+    const b = frame?.body;
+    if (!alive() || current.conflict) return log('debug', 'input.inactive');
+    if (b?.aibotid && b.aibotid !== botId) return log('warn', 'input.wrong_bot');
+    if (!acceptsMessage(b)) return log('warn', 'input.unsupported', { message: b?.msgid });
+    router.receive(b).catch(() => {
+      log('warn', 'input.rejected', { message: b.msgid });
+      onInputError();
+    });
+  });
 }

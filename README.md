@@ -29,6 +29,23 @@ TOOLCHAIN_STRICT=1 pnpm check
 5. 刷新确认在线。企微端开启多人使用并把机器人加入群聊。群内 @ 机器人提问，或直接私聊。测试可先问「记住项目代号青山」，再由同群其他成员问「代号是什么」，另一个群应无法获得此群上下文。不要用真实秘密测试。
 6. 停止时点击「断开并清除凭证」。此操作保留会话映射、Orca 历史和本地图片。避免在运行任务时切换绑定。
 
+## 连接状态与排查
+
+启用插件后，Orca 桌面端通过[状态栏项](https://github.com/stablyai/orca/blob/main/docs/reference/plugin-manifest.md#statusbaritemcontribution)保持工作进程运行。无需保持面板打开。查看 **WeCom Bridge** 自己的状态，其他插件的状态不能代表此连接。退出 Orca、禁用插件、电脑休眠或网络异常仍可能中断接收。若显示连接冲突，先停止使用同一凭证的其他连接，再重新绑定。本插件不争抢连接，也无法补取企微未投递的群历史。
+
+在面板点击「刷新状态与 Bot 列表」查看当前诊断等级，选择后立即保存，重启后沿用。默认 `info` 记录连接、输入、提交和回传，`debug` 增加过滤、排队耗时、媒体处理与历史匹配。按 `debug`、`info`、`warn`、`error` 依次提高最低等级，`off` 只关闭本插件诊断。复现后建议调回 `info`。在运行 Orca 的电脑上查看近期日志：
+
+```sh
+orca plugin logs tellok.wecom-bridge --json
+```
+
+Orca 外层条目提供时间及宿主等级。插件写入的消息中另有 `level` 和 `event`。按 `trace` 关联一次输入，按 `room` 区分会话，按 `message` 识别重复回调。这些值均为短摘要。诊断不记录正文、凭证、原始标识、媒体地址、文件路径或完整异常；宿主自身日志独立，分享前仍请检查。
+
+1. 先查 `connection.online`、`connection.lost`、`connection.reconnecting`、`connection.conflict`。旧版出现 `worker reaped after idle period` 表示进程被宿主回收。
+2. 找 `input.received`。没有记录时，检查等级、日志保留范围及连接状态。群里请将 @机器人 和问题放在同一条消息，需要分析视频时引用视频并在该条消息中 @机器人 提问。单发 @ 无法保证其后的独立消息也被推送。
+3. 查 `input.duplicate`、`media.failed`、`media.full` 和 `input.failed.*`。有 `agent.send_now` 表示尝试即时提交，`agent.submitted` 中的 `receipt` 表示是否拿到请求标识，不能单凭此判断模型已经采纳插话。
+4. `history.fallback.*` 表示切换到本机只读历史，`history.matched` 给出匹配数量。`outbox.sent` 表示发送成功，`delivery.retry` 表示退避重试，`outbox.unknown` 需要先到企微核实是否收到，再在面板处理。
+
 ## 视频与引用
 
 在群内引用一条文字、图片或视频消息并 @ 机器人，或在私聊中直接发送视频。插件将当前问题和引用内容分开标注，交给同一个 Orca 会话。仅能读取企微实际推送的内容，无法凭消息占位符或群历史找回附件。[企业微信官方插件的引用解析](https://github.com/WecomTeam/wecom-openclaw-plugin/blob/main/src/message-parser.ts) 同样使用 quote.video。

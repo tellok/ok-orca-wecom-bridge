@@ -13,6 +13,9 @@
   "pluginApi": 1,
   "main": "worker.mjs",
   "contributes": {
+    "statusBarItems": [
+      { "id": "connection", "text": "WeCom Bridge · 启动中", "icon": "plug", "tooltip": "Orca WeCom Bridge" }
+    ],
     "panels": [
       {
         "id": "wecom-bridge",

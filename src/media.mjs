@@ -19,7 +19,7 @@ function format(buf) {
   if (buf.toString('ascii', 8, 12) === 'WEBP') return 'webp';
   throw Error('未知图片');
 }
-export async function prompt(ws, b, token, { video = downloadVideo, preview = previews, cache } = {}) {
+export async function prompt(ws, b, token, { video = downloadVideo, preview = previews, cache, log = () => {} } = {}) {
   const out = folder(token);
   await mkdir(out, { recursive: true, mode: 0o700 });
   const store = (path, data) =>
@@ -51,19 +51,29 @@ export async function prompt(ws, b, token, { video = downloadVideo, preview = pr
         count++;
         const media = part[type],
           title = type === 'video' ? '视频' : '图片';
+        const trace = { token, video: type === 'video', image: type === 'image', quoted: source === b.quote };
+        const started = Date.now();
+        log('debug', 'media.start', trace);
         try {
           const url = mediaUrl(media?.url);
           const { buffer, ext } = type === 'video' ? await video(media) : await ws.downloadFile(url, media.aeskey);
           const path = join(base, token, ++i + '.' + (type === 'video' ? ext : format(buffer)));
           await store(path, buffer);
+          log('info', 'media.saved', { ...trace, bytes: buffer.length, ms: Date.now() - started });
           if (type === 'image') {
             lines.push('请读取图片 ' + path);
             continue;
           }
           lines.push('视频原件 ' + path + '。请按本次问题分析，不能读取时如实说明。');
           const frames = await preview(path, store).catch(() => []);
+          log('debug', 'media.preview', { ...trace, frames: frames.length });
           if (frames.length) lines.push('按时间顺序抽取的部分画面，不含音频，不能代表视频全部内容：', ...frames);
         } catch (error) {
+          log(
+            'warn',
+            error instanceof CacheFull ? 'media.full' : error instanceof TooLarge ? 'media.large' : 'media.failed',
+            { ...trace, ms: Date.now() - started },
+          );
           if (error instanceof CacheFull) {
             lines.push(title + '未缓存，剩余缓存空间不足。请告知用户稍后重发或提高插件缓存上限，不要猜测内容。');
             continue;
