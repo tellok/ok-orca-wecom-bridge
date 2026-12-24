@@ -14,7 +14,7 @@ const pkg = json('package.json'),
   manifest = json('orca-plugin.json');
 assert.equal(pkg.version, manifest.version);
 const plan = mkdtempSync(tmpdir() + '/version-') + '/plan.json';
-run('pnpm', 'exec', 'changeset', 'status', '--output', plan);
+run('pnpm', 'exec', 'changeset', 'status', '--allow-no-changes', '--output', plan);
 const { releases } = json(plan);
 if (!releases.length && op === 'plan') {
   console.log('没有待发布的变更');
@@ -34,7 +34,12 @@ if (op === 'plan') {
 assert.equal(run('git', 'status', '--porcelain'), '', '请在干净的独立工作区运行');
 run('pnpm', 'exec', 'changeset', 'version');
 assert.equal(json('package.json').version, newVersion);
-save('orca-plugin.json', { ...manifest, version: newVersion });
+const original = readFileSync('orca-plugin.json', 'utf8');
+writeFileSync(
+  'orca-plugin.json',
+  original.replace('"version": "' + oldVersion + '"', '"version": "' + newVersion + '"'),
+);
+assert.deepEqual(json('orca-plugin.json'), { ...manifest, version: newVersion });
 const change = readFileSync('CHANGELOG.md', 'utf8').split(/^## /m)[1];
 assert(change.startsWith(newVersion + '\n') && change.slice(newVersion.length).trim());
 save('.changeset/release.json', { source, name, oldVersion, newVersion, changesets: changesets.sort() });

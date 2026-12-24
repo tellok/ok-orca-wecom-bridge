@@ -36,6 +36,7 @@ jobs:
       - run: pnpm install --frozen-lockfile --ignore-scripts
       - name: Reproduce version tree and build original merge
         run: |
+          git branch -f main HEAD
           node scripts/version.mjs verify "$SOURCE"
           git reset --hard "$SOURCE"
           pnpm install --frozen-lockfile --ignore-scripts
