@@ -1,7 +1,7 @@
 {
   "name": "ok-orca-wecom-bot",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "engines": {
     "node": "24.11.0",
@@ -12,11 +12,13 @@
     "toolchain:check": "node scripts/check-toolchain.mjs",
     "test": "pnpm toolchain:check && node --test test/*.test.mjs",
     "build": "pnpm toolchain:check && node scripts/build.mjs",
-    "check": "pnpm test && pnpm build && orca plugin check dist"
+    "check": "pnpm build && pnpm test && orca plugin check dist"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "1",
     "@wecom/aibot-node-sdk": "^1.0.7",
-    "qrcode": "^1.5.4"
+    "qrcode": "^1.5.4",
+    "zod": "4"
   },
   "devDependencies": {
     "esbuild": "^0.28.2",

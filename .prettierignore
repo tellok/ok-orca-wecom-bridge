@@ -2,3 +2,4 @@ pnpm-lock.yaml
 AGENTS.md
 dist/
 /worker.mjs
+/mcp.mjs

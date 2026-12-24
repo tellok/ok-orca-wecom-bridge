@@ -11,7 +11,10 @@ export async function cli(...args) {
     process.env.ORCA_CLI_COMMAND || '/Applications/Orca.app/Contents/Resources/bin/orca',
     [...args, '--environment', 'local', '--json'],
     { timeout: 30000, maxBuffer: 8e6 },
-  );
+  ).catch((error) => {
+    if (args[0] === 'agent' && args[1] === 'wait' && error.code === 2 && error.stdout) return error;
+    throw error;
+  });
   const data = JSON.parse(stdout);
   if (!data.ok) throw Error('Orca 调用失败');
   return data.result;
@@ -67,22 +70,6 @@ export async function ensureRoom(bot, r, call = cli) {
   return r.id;
 }
 export const sendNow = (id, text, call = cli) => call('agent', 'send', id, '--text', text, '--now');
-export async function journal(id, after = 0) {
-  if (!/^[a-f0-9-]{36}$/i.test(id) || !Number.isSafeInteger(after)) throw Error('无效会话');
-  const db = join(homedir(), 'Library/Application Support/orca/agent-session-domain.db');
-  const sql = `SELECT ordinal,item_id as id,kind,message_role as role,turn_item_id as parent,opener_item_id as opener,lifecycle_state as state,CASE WHEN kind='message' THEN json_extract(payload_json,'$.body.blocks') END as blocks FROM journal_items WHERE session_id='${id}' AND ordinal>=${after} AND root=1 AND hidden=0 AND subagent_row=0 AND (kind IN ('turn','tool-call','tool') OR (kind='message' AND message_role IN ('assistant','user'))) ORDER BY ordinal`;
-  const { stdout } = await run('/usr/bin/sqlite3', ['-readonly', '-json', '-cmd', '.timeout 2000', db, sql], {
-    maxBuffer: 32e6,
-    timeout: 8000,
-  });
-  return JSON.parse(stdout || '[]').map((row) => ({
-    ...row,
-    text: (JSON.parse(row.blocks || '[]') || [])
-      .filter((b) => b.type === 'text')
-      .map((b) => b.text)
-      .join(''),
-  }));
-}
 // Only forward turns opened by a persisted, random bridge prompt.
 export function outputs(rows, tokens) {
   const prompts = new Map(),

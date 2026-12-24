@@ -1,3 +1,7 @@
+import { listen } from './ipc.mjs';
+import { copyFile, mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { base } from './media.mjs';
 import { WSClient } from '@wecom/aibot-node-sdk';
 import QRCode from 'qrcode';
 import { resolveBot, cli } from './session.mjs';
@@ -30,10 +34,17 @@ export default async function activate(orca) {
       const old = connection;
       connection = null;
       clearInterval(old.timer);
+      old.close?.();
       old.ws.disconnect();
     }
   };
+  const subscription = orca.events.on('agent.status.changed', (event) => {
+    const c = connection;
+    if (c?.ws.isConnected && !c.conflict) c.router.event(event).catch(noop);
+  });
   stop = () => {
+    subscription?.dispose();
+
     closed = true;
     disconnect();
     qr = null;
@@ -49,10 +60,20 @@ export default async function activate(orca) {
     const router = bridge({ bot, account: botId, ws, storage: orca.storage, alive });
     current.router = router;
     await router.restore();
+    try {
+      current.close = await listen(bot.id, router.accept);
+      if (!alive()) {
+        current.close();
+        return;
+      }
+    } catch {
+      warning = 'MCP 本机通道不可用，自动回传仍可用';
+    }
+
     ws.on('authenticated', () => {
       if (alive()) {
         current.state = '在线';
-        warning = '';
+        router.poll().catch(noop);
       }
     });
     ws.on('disconnected', () => {
@@ -76,9 +97,10 @@ export default async function activate(orca) {
         });
     });
     if (!alive()) return;
+    let count = 0;
     current.timer = setInterval(() => {
-      if (!current.conflict && ws.isConnected) router.poll().catch(noop);
-    }, 1200);
+      if (!current.conflict && ws.isConnected) (++count % 6 === 0 ? router.poll() : router.flush()).catch(noop);
+    }, 1000);
     ws.connect();
   }
   async function bind(args) {
@@ -86,12 +108,31 @@ export default async function activate(orca) {
     await orca.secrets.set('connection', JSON.stringify({ ...args, name: connection.name }));
     return { message: '配置已保存，请刷新连接状态。' };
   }
+  handle('mcp', async () => {
+    const id = connection?.name;
+    if (!id || !connection.close) return { message: '请先绑定并连接机器人。' };
+    const file = join(base, 'mcp.mjs');
+    await mkdir(base, { recursive: true, mode: 0o700 });
+    await copyFile(new URL('./mcp.mjs', import.meta.url), file);
+    const tools = await cli('bot', 'tools', '--bot', id);
+    const command = 'node "' + file + '" ' + id;
+    const old = tools.own.find((t) => t.name === 'wecom-bridge');
+    if (old && (!old.detail?.includes(file) || !old.detail?.includes(id)))
+      return { message: '同名工具已存在，请先核实配置。' };
+    if (!old) await cli('bot', 'tools', 'add', command, '--bot', id, '--name', 'wecom-bridge');
+    return { message: '已配置本机 MCP 工具，请刷新 Bot 工具列表。' };
+  });
   handle('rename', async ({ group, alias }) => {
     if (!connection) throw Error();
     await connection.router.rename(group, alias);
     return { message: '群名已保存，刷新后可查看。' };
   });
+  handle('resolve', async ({ key, delivered }) => {
+    await connection.router.resolve(key, delivered);
+    return { message: '已记录，刷新查看投递状态。', pending: connection.router.unknown() };
+  });
   handle('status', async () => ({
+    pending: connection?.router.unknown() || [],
     groups: (await connection?.router.groups()) || [],
     message: [connection?.state || '未连接', warning, ...(connection?.router.status() || [])]
       .filter(Boolean)

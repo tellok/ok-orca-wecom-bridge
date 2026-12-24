@@ -9,18 +9,29 @@ const alias = atom(''),
   group = atom(''),
   groups = atom<{ value: string; label: string }[]>([]);
 const bots = atom<{ value: string; label: string }[]>([]);
-async function request(action: string) {
+const pending = atom<{ label: string; value: string }[]>([]),
+  selected = atom('');
+async function request(action: string, delivered = false) {
   if (read(busy)) return;
   set(busy, true);
   try {
     const arg =
-      action === 'rename'
-        ? { group: read(group), alias: read(alias) }
-        : action === 'bind'
-          ? { name: read(name), botId: read(botId), secret: read(secret) }
-          : read(name);
+      action === 'resolve'
+        ? { key: read(selected), delivered }
+        : action === 'rename'
+          ? { group: read(group), alias: read(alias) }
+          : action === 'bind'
+            ? { name: read(name), botId: read(botId), secret: read(secret) }
+            : read(name);
     const response = await plugin.request(action, arg);
     if (!response || typeof response !== 'object') throw Error();
+    if ('pending' in response && Array.isArray(response.pending)) {
+      set(
+        pending,
+        response.pending.filter((b) => typeof b?.value === 'string' && typeof b?.label === 'string'),
+      );
+      set(selected, '');
+    }
     if ('groups' in response && Array.isArray(response.groups))
       set(
         groups,
@@ -74,6 +85,23 @@ export default function Panel() {
           <Input label="群名" value={read(alias)} onChange={(v) => set(alias, v)} />
           <Button disabled={!read(group) || !read(alias)} onPress={() => request('rename')}>
             设置群名
+          </Button>
+        </Stack>
+      ) : null}
+      <Button onPress={() => request('mcp')}>为当前 Bot 配置或更新 MCP 工具</Button>
+      {read(pending).length ? (
+        <Stack>
+          <Select
+            label="回执不明，请先核实原会话"
+            options={read(pending)}
+            value={read(selected)}
+            onChange={(v) => set(selected, v)}
+          />
+          <Button disabled={!read(selected)} onPress={() => request('resolve', true)}>
+            已收到，跳过重发
+          </Button>
+          <Button disabled={!read(selected)} onPress={() => request('resolve', false)}>
+            确认未收到，重新投递
           </Button>
         </Stack>
       ) : null}
