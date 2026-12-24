@@ -1,0 +1,10 @@
+{
+  "source": "6baaf611bbe82654612b1479be51c61e0cfe7dd6",
+  "name": "ok-orca-wecom-bridge",
+  "oldVersion": "0.3.0",
+  "newVersion": "0.3.1",
+  "changesets": [
+    "english-plugin-name",
+    "media-cache"
+  ]
+}
