@@ -91,7 +91,7 @@ export default async function activate(orca) {
     });
     ws.on('message', (frame) => {
       const b = frame.body;
-      if (alive() && b && (!b.aibotid || b.aibotid === botId) && ['text', 'image', 'mixed'].includes(b.msgtype))
+      if (alive() && b && (!b.aibotid || b.aibotid === botId) && acceptsMessage(b))
         router.receive(b).catch(() => {
           warning = '有输入失败，请检查原会话';
         });
@@ -184,4 +184,8 @@ export default async function activate(orca) {
     } catch {
       warning = '恢复连接失败，请重新绑定';
     }
+}
+
+export function acceptsMessage(b) {
+  return ['text', 'image', 'mixed', 'video'].includes(b?.msgtype);
 }

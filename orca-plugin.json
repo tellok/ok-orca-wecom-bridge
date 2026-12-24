@@ -4,8 +4,8 @@
   "id": "wecom-bridge",
   "name": "企微会话桥",
   "license": "MIT",
-  "version": "0.2.0",
-  "description": "企业微信与 Orca Bot 的独立会话、即时插入与图片收发",
+  "version": "0.3.0",
+  "description": "企业微信与 Orca Bot 的独立会话、即时插入、图片收发、视频接收与引用解析",
   "engines": {
     "orca": ">=1.4.316"
   },

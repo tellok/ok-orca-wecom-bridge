@@ -2,7 +2,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
 import { submit } from './ipc.mjs';
-const server = new McpServer({ name: 'wecom-bridge', version: '0.2.0' });
+const server = new McpServer({ name: 'wecom-bridge', version: '0.3.0' });
 for (const [kind, title] of Object.entries({
   text: '发送独立文本',
   progress: '发送任务进度',

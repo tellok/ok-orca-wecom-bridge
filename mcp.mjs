@@ -36727,7 +36727,7 @@ async function submit(bot, item) {
 }
 
 // src/mcp.mjs
-var server = new McpServer({ name: "wecom-bridge", version: "0.2.0" });
+var server = new McpServer({ name: "wecom-bridge", version: "0.3.0" });
 for (const [kind, title] of Object.entries({
   text: "\u53D1\u9001\u72EC\u7ACB\u6587\u672C",
   progress: "\u53D1\u9001\u4EFB\u52A1\u8FDB\u5EA6",

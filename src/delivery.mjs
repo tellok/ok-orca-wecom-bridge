@@ -90,7 +90,7 @@ export function bridge({
         await save(r);
       } catch (e) {
         clearTimeout(ack);
-        errors.set(key, '输入未确认，请检查 Orca 与图片权限');
+        errors.set(key, '输入未确认，请检查 Orca 与媒体权限');
         if (alive()) await post(ws, r.target, '暂时无法确认输入，请检查企微会话桥面板。').catch(() => {});
         throw e;
       }
