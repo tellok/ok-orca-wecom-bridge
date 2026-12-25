@@ -1,9 +1,10 @@
 {
-  "source": "bb9e09b78327216b096b9e3cc239a9185cfe3504",
+  "source": "6840c8c6e6b935e93463925570c927d43938013f",
   "name": "ok-orca-wecom-bridge",
-  "oldVersion": "0.6.1",
-  "newVersion": "0.6.2",
+  "oldVersion": "0.6.2",
+  "newVersion": "0.6.3",
   "changesets": [
-    "maintenance-release"
+    "share-media-download",
+    "track-follow-up-dispatch"
   ]
 }
