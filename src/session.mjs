@@ -88,7 +88,7 @@ function workerNotices(row, pending) {
     // A numbered notice must agree with the independent host lookup.
     if (message.messageId && (!record || record.id !== message.messageId)) return [];
     const terminal = !record || record.type === 'worker_done';
-    let task;
+    let task, outcome;
     if (terminal) {
       const span = message.content?.payload;
       if (
@@ -108,6 +108,7 @@ function workerNotices(row, pending) {
       }
       if (!['succeeded', 'failed', 'cancelled', 'interrupted'].includes(payload?.outcome)) return [];
       if (record && record.dispatch !== payload.dispatchId) return [];
+      outcome = payload.outcome;
       task = pending.get(payload.dispatchId);
     } else {
       task = pending.get(record.dispatch);
@@ -127,7 +128,7 @@ function workerNotices(row, pending) {
       )
     )
       return [];
-    matches.push({ task, terminal });
+    matches.push({ task, terminal, outcome });
   }
   return matches;
 }
@@ -157,7 +158,14 @@ export function outputs(rows, tokens) {
       const token = prompts.get(row.opener) ?? tasks?.[0].task.token;
       if (!token) continue;
       const owners = tasks ? new Set(tasks.flatMap(({ task }) => [...task.tokens])) : new Set([token]);
-      current = { ...row, token, owners, continuation: !!tasks, progress: tasks?.some((m) => !m.terminal) };
+      current = {
+        ...row,
+        token,
+        owners,
+        workerFailed: tasks?.some((m) => m.terminal && m.outcome !== 'succeeded'),
+        continuation: !!tasks,
+        progress: tasks?.some((m) => !m.terminal),
+      };
       turns.set(row.id, current);
       // A notice may arrive before its turn. Keep waiting until the turn exists.
       for (const { task, terminal } of tasks || []) {

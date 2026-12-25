@@ -106,7 +106,11 @@ test('事件只唤醒目标会话，重启后不依赖历史即可投递已入�
   h.fail(false);
   await restored.restore();
   await restored.flush();
-  assert.deepEqual(h.sent, [['room', '完成']]);
+  assert.deepEqual(
+    h.sent.map(([target]) => target),
+    ['room'],
+  );
+  assert.match(h.sent[0][1], /^【补发回复｜[0-9: -]+ 的请求 · [a-f0-9]{6}】\n完成$/);
 });
 test('真实 stdio 握手和本机套接字，四种工具、过期令牌、路径穿越、正文去重', async (t) => {
   const h = harness(),
@@ -230,10 +234,10 @@ test('旧版未知队首与崩溃中项分别隔离，图片和新输入仍投�
   h.fail(false);
   await next.resolve(next.unknown()[0].value, false);
   await next.flush();
-  assert.deepEqual(h.sent.slice(2), [
-    ['room', '完成'],
-    ['room', '进度二'],
-  ]);
+  assert.deepEqual(h.sent.slice(2, 3), [['room', '完成']]);
+  assert.equal(h.sent.length, 4);
+  assert.equal(h.sent[3][0], 'room');
+  assert.match(h.sent[3][1], /^【补发进度｜[0-9: -]+ 的请求 · [a-f0-9]{6}】\n进度二$/);
   assert.deepEqual(next.unknown(), []);
 });
 
@@ -343,4 +347,167 @@ test('目录扫描和文件校验依次失败时先交付文字，恢复后不�
   await r.poll();
   assert.deepEqual(h.sent, [['room', '完成']]);
   assert.deepEqual(r.status(), []);
+});
+
+function replay(h, ws, { outcome = 'success', text = '仍在路上', waiting = false } = {}) {
+  return h.start({
+    ws,
+    read: async () => [
+      { ...user, id: 'u', ordinal: 1, text: '[wecom:' + h.token() + ']' },
+      { kind: 'turn', opener: 'u', id: 't', ordinal: 2, state: 'completed', outcome },
+      { ...msg, parent: 't', id: 'p', ordinal: 3, text: '已经完成' },
+      { kind: 'tool-call', parent: 't', ordinal: 4 },
+      ...(waiting
+        ? [
+            {
+              kind: 'agent-start',
+              parent: 't',
+              ordinal: 5,
+              dispatch: 'x',
+              worker: { address: 'w', orcaSessionId: 's2' },
+            },
+          ]
+        : []),
+      { ...msg, parent: 't', id: 'z', ordinal: 6, text },
+    ],
+  });
+}
+
+test('同任务成功结论跨重启阻止旧进度补发，正文措辞不参与判断', async () => {
+  const h = harness(),
+    sent = [];
+  const ws = {
+    sendMessage: async (_, m) => {
+      if (m.markdown.content === '已经完成') throw Error('ack timeout');
+      sent.push(m.markdown.content);
+    },
+  };
+  const r = replay(h, ws);
+  await r.receive(b);
+  await r.poll();
+  const restored = h.start();
+  await restored.restore();
+  assert.match(restored.unknown()[0].label, /不再补发/);
+  await restored.resolve(restored.unknown()[0].value, false);
+  await restored.poll();
+  await restored.poll();
+  assert.deepEqual(sent, ['仍在路上']);
+  assert.deepEqual(restored.status(), []);
+});
+
+test('明确失败的进度不阻塞同批结论，成功后跳过重试', async () => {
+  const h = harness(),
+    sent = [];
+  const ws = {
+    sendMessage: async (_, m) => {
+      sent.push(m.markdown.content);
+      if (m.markdown.content === '已经完成') throw Error('rejected');
+    },
+  };
+  const r = replay(h, ws);
+  await r.receive(b);
+  await r.poll();
+  r.retry();
+  await r.poll();
+  await r.poll();
+  assert.deepEqual(sent, ['已经完成', '仍在路上']);
+  assert.deepEqual(r.status(), []);
+});
+
+for (const [title, options] of [
+  ['结论末段回执不明', { text: 'a'.repeat(18000) + '尾' }],
+  ['委派未结束', { waiting: true }],
+  ['任务未成功', { outcome: 'failed' }],
+]) {
+  test(title + '仍允许核实后补发进度', async () => {
+    const h = harness(),
+      sent = [];
+    const ws = {
+      sendMessage: async (_, m) => {
+        const t = m.markdown.content;
+        if (['已经完成', '尾'].includes(t)) throw Error('ack timeout');
+        sent.push(t);
+      },
+    };
+    const r = replay(h, ws, options);
+    await r.receive(b);
+    await r.poll();
+    await r.resolve(r.unknown()[0].value, false);
+    await r.poll();
+    await r.poll();
+    assert.equal(sent.length, 2);
+    assert.match(sent[1], /^【补发进度｜[^】]+】\n已经完成$/);
+  });
+}
+
+test('长结论首包人工确认后只发剩余正文，全部确认才跳过进度', async () => {
+  const h = harness(),
+    sent = [],
+    text = '文'.repeat(6000);
+  const ws = {
+    sendMessage: async (_, m) => {
+      const t = m.markdown.content;
+      sent.push(t);
+      if (sent.length <= 3) throw Error('ack timeout');
+    },
+  };
+  const r = replay(h, ws, { text });
+  await r.receive(b);
+  await r.poll();
+  await r.resolve(r.unknown()[1].value, false);
+  await r.poll();
+  assert.match(sent[2], /^【补发结论｜/);
+  assert.doesNotMatch(r.unknown()[0].label, /不再补发/);
+  await r.resolve(r.unknown()[1].value, true);
+  await r.poll();
+  await r.resolve(r.unknown()[0].value, false);
+  await r.poll();
+  assert.equal(sent.length, 4);
+  assert.equal(sent.slice(2).join('').split('\n')[1], text);
+  assert.ok(sent.every((t) => Buffer.byteLength(t) <= 18000));
+  assert.deepEqual(r.status(), []);
+});
+
+test('另一请求已成功也不能跳过本任务的旧进度', async () => {
+  const h = harness(),
+    sent = [];
+  const ws = {
+    sendMessage: async (_, m) => {
+      const text = m.markdown.content;
+      if (text === '已经完成') throw Error('ack timeout');
+      sent.push(text);
+    },
+  };
+  const first = replay(h, ws, { outcome: 'failed' });
+  await first.receive(b);
+  await first.poll();
+  const next = replay(h, ws);
+  await next.restore();
+  await next.receive({ ...b, msgid: 'second' });
+  await next.poll();
+  assert.equal(next.unknown().length, 2);
+  await next.resolve(next.unknown()[0].value, false);
+  await next.poll();
+  assert.equal(sent.length, 3);
+  assert.match(sent[2], /^【补发进度｜[^】]+】\n已经完成$/);
+  assert.match(next.unknown()[0].label, /不再补发/);
+});
+
+test('历史故障后只补发成功结论，跳过同一请求过时的工具前进度', async () => {
+  const h = harness();
+  const first = h.start({
+    read: async () => {
+      throw Error('offline');
+    },
+  });
+  await first.receive(b);
+  await first.poll();
+  const sent = [];
+  const next = replay(h, { sendMessage: async (_, m) => sent.push(m.markdown.content) });
+  await next.restore();
+  await next.poll();
+  await next.poll();
+  assert.equal(sent.length, 1);
+  assert.match(sent[0], /^【补发结论｜[^】]+】\n仍在路上$/);
+  assert.deepEqual(next.status(), []);
 });

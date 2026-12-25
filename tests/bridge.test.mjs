@@ -114,10 +114,9 @@ test('跨重启重试，超过 100 条工具调用，跳过中间片段和本机
   fail(false);
   await r.poll();
   await r.poll();
-  assert.deepEqual(
-    sent.map((x) => x[1]),
-    ['第一段', '完成'],
-  );
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0][1], '第一段');
+  assert.match(sent[1][1], /^【补发回复｜[0-9: -]+ 的请求 · [a-f0-9]{6}】\n完成$/);
   await r.receive({ ...body, msgid: '2' });
   assert.equal(calls[1][0], 'id1');
   assert.equal(outputs(rows, []).result.length, 0);
