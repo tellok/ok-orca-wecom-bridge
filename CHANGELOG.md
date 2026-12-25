@@ -1,5 +1,11 @@
 # ok-orca-wecom-bridge
 
+## 0.6.5
+
+### Patch Changes
+
+- 38f1f51: 修复成品目录缺失或附件扫描失败导致同一会话的文字回复被阻塞的问题。
+
 ## 0.6.4
 
 ### Patch Changes
