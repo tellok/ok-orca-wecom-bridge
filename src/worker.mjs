@@ -91,7 +91,7 @@ export default async function activate(orca) {
     current.router = router;
     await router.restore();
     try {
-      current.close = await listen(bot.id, router.accept);
+      current.close = await listen(bot.id, router.submit);
       if (!alive()) {
         current.close();
         return;
@@ -113,8 +113,11 @@ export default async function activate(orca) {
     if (!alive()) return;
     let count = 0;
     current.timer = setInterval(() => {
-      if (!current.conflict && ws.isConnected)
-        (++count % 6 === 0 ? router.poll() : router.flush()).catch(() => log('warn', 'poll.failed'));
+      if (current.conflict || !ws.isConnected) return;
+      if (++count % 6 === 0) {
+        router.scan().catch(() => log('warn', 'notify.scan_failed'));
+        router.poll().catch(() => log('warn', 'poll.failed'));
+      } else router.flush().catch(() => log('warn', 'poll.failed'));
     }, 1000);
     ws.connect();
   }
@@ -135,6 +138,7 @@ export default async function activate(orca) {
     if (!old) await cli('bot', 'tools', 'add', command, '--bot', id, '--name', 'wecom-bridge');
     return { message: '已配置本机 MCP 工具，请刷新 Bot 工具列表。' };
   });
+  handle('notifications', async ({ group, flags }) => connection.router.settings(group, flags));
   handle('rename', async ({ group, alias }) => {
     if (!connection) throw Error();
     await connection.router.rename(group, alias);

@@ -13,7 +13,8 @@ import {
   route,
   outputs,
 } from './session.mjs';
-import { images, prompt, upload, attachment, checksum } from './media.mjs';
+import { collect, proof, preferences, defaults, notificationId, fingerprint } from './notifications.mjs';
+import { stageNotification, images, prompt, upload, attachment, checksum } from './media.mjs';
 export function split(text) {
   const result = [];
   let bytes = 0,
@@ -39,7 +40,8 @@ function conclusions(rows, turns, done) {
     scopes = new Map();
   const tails = new Map();
   for (const row of rows) if (row.parent) tails.set(row.parent, row);
-  const success = (t) => t.owners.size === 1 && t.state === 'completed' && t.outcome === 'success' && !t.workerFailed;
+  const success = (t) =>
+    !t.privateInput && t.owners.size === 1 && t.state === 'completed' && t.outcome === 'success' && !t.workerFailed;
   const collect = (t) => {
     const tail = tails.get(t.id);
     if (tail?.kind !== 'message' || tail.role !== 'assistant' || !tail.id) return;
@@ -126,6 +128,8 @@ export function bridge({
   cache,
   log = () => {},
   ensure = ensureRoom,
+  verify = proof,
+  collectRuns = collect,
   isDeleted = deletedChat,
   launch = launchRoom,
   send = sendNow,
@@ -219,6 +223,8 @@ export function bridge({
     // Never resume old dispatches or replay uncertain deliveries into a new chat.
     if (pending || outputs) await storage.set('retired-' + hash(key, old.id), JSON.parse(JSON.stringify(old)));
     const next = { key, target, title, alias, group: true, seen, jobs: [], sent: [], rebuilding: true };
+    if (old.automation)
+      next.automation = { flags: old.automation.flags, since: Date.now(), cursor: 0, runs: [], finished: [] };
     await save(next);
     active.delete(key);
     const tokens = [...old.jobs, ...(old.outbox || [])].map((x) => x.token);
@@ -556,6 +562,7 @@ export function bridge({
       // A missing output directory must not abort an entire room's text batch.
       let scanError;
       for (const job of settled) {
+        if (turns.some((t) => t.privateInput && t.owners.has(job.token))) continue;
         let names;
         try {
           names = await files(job.token);
@@ -586,6 +593,7 @@ export function bridge({
       if (
         !scanError &&
         finished &&
+        !last.privateInput &&
         !waiting.has(last.token) &&
         (last.state !== 'completed' || (!r.sent.length && !batch.length))
       )
@@ -675,6 +683,146 @@ export function bridge({
       pending.resolve();
     }
   }
+  const requests = 'notify-' + hash(bot.id, account) + '-';
+  async function submit(input) {
+    if (input?.notify !== true) return accept(input);
+    if (!alive() || Object.keys(input).length !== 3) return null;
+    const { kind } = input;
+    const digest = fingerprint(kind, input);
+    const id = randomUUID();
+    await storage.set(requests + id, { id, kind, digest, time: Date.now() });
+    log('info', 'notify.pending', { token: id });
+    return { id, status: 'pending' };
+  }
+  async function settings(key, flags) {
+    if (!/^[a-f0-9]{64}$/.test(key)) throw Error();
+    while (polling.has(key)) await polling.get(key);
+    return serial(key, async () => {
+      const r = active.get(key) || (await storage.get(prefix + key));
+      if (!r?.group || !r.id || !alive()) throw Error();
+      if (flags === undefined) return { flags: r.automation?.flags || defaults, group: key };
+      flags = preferences(flags);
+      const automation =
+        flags.enabled && r.automation?.flags.enabled
+          ? { ...r.automation, flags }
+          : { flags, since: Date.now(), cursor: 0, runs: [], finished: [] };
+      await save({ ...r, automation });
+      r.automation = automation;
+      return { flags, group: key, message: '已保存该群定时通知设置。' };
+    });
+  }
+  // Commit deduplication, run cursor and outbox together. No synthetic user input.
+  async function publish(snapshot, events, auto = false) {
+    const { key, id } = snapshot;
+    while (polling.has(key)) await polling.get(key);
+    return serial(key, async () => {
+      const r = active.get(key) || (await storage.get(prefix + key));
+      if (!alive() || !r?.group || r.id !== id || r.key !== key || r.target !== snapshot.target) throw Error();
+      const next = structuredClone(r);
+      if (auto) {
+        if (
+          !r.automation?.flags.enabled ||
+          r.automation.since !== snapshot.automation.since ||
+          JSON.stringify(r.automation.flags) !== JSON.stringify(snapshot.automation.flags)
+        )
+          return;
+        next.automation = snapshot.automation;
+      }
+      next.notified ??= [];
+      next.outbox ??= [];
+      const added = [];
+      for (const e of events) {
+        if (next.notified.includes(e.id)) continue;
+        next.notified = [...next.notified.slice(-1999), e.id];
+        const time = Date.now();
+        if (e.text) split(e.text).forEach((text, i) => next.outbox.push({ id: hash(e.id, i), text, time }));
+        else {
+          cache?.pin(e.token);
+          try {
+            const digest = await stageNotification(id, e.token, e.name, e.kind);
+            next.outbox.push({ id: e.id, token: e.token, kind: e.kind, name: e.name, time, digest });
+          } catch (err) {
+            await cache?.release([e.token]);
+            throw err;
+          }
+        }
+        added.push(e);
+      }
+      if (!added.length && (!auto || JSON.stringify(r.automation) === JSON.stringify(next.automation))) return;
+      try {
+        await save(next);
+      } catch (error) {
+        await cache?.release(added.filter((e) => !e.text).map((e) => e.token));
+        throw error;
+      }
+      Object.assign(r, next);
+      if (r.outbox.length) active.set(key, r);
+      for (const e of added) log('info', 'notify.' + e.phase, { room: key, token: e.token || e.id });
+    });
+  }
+  let scanning = false;
+  async function scan() {
+    if (scanning || !alive()) return;
+    scanning = true;
+    try {
+      const keys = [...(await storage.keys())];
+      const rooms = [];
+      for (const key of keys.filter((k) => k.startsWith(prefix))) {
+        const room = await storage.get(key);
+        if (
+          room?.group &&
+          room.id &&
+          key === prefix + room.key &&
+          room.key === hash(bot.id, account, 'group', room.target)
+        )
+          rooms.push(room);
+      }
+      const unique = rooms.filter((r) => rooms.filter((x) => x.id === r.id).length === 1);
+      for (const key of keys.filter((k) => k.startsWith(requests))) {
+        const p = await storage.get(key);
+        if (!p) continue;
+        try {
+          if (Date.now() - p.time > 120000) {
+            log('warn', 'notify.expired', { token: p.id });
+          } else {
+            const match = await verify(
+              p,
+              unique.map((r) => r.id),
+            );
+            const room = unique.find((r) => r.id === match?.session);
+            if (!room) continue;
+            const event = {
+              id: notificationId(room.id, match.parent, p.digest),
+              phase: 'explicit',
+              token: p.id,
+              kind: p.kind,
+            };
+            if (p.kind === 'text') event.text = match.text.trim();
+            else event.name = match.name;
+            await publish(room, [event]);
+          }
+          await storage.delete(key);
+        } catch {
+          log('warn', 'notify.check_failed', { token: p.id });
+        }
+      }
+      await Promise.all(
+        unique
+          .filter((r) => r.automation?.flags.enabled)
+          .map(async (room) => {
+            try {
+              const before = JSON.stringify(room.automation);
+              const events = await collectRuns(room);
+              if (events.length || before !== JSON.stringify(room.automation)) await publish(room, events, true);
+            } catch {
+              log('warn', 'notify.schedule_failed', { room: room.key });
+            }
+          }),
+      );
+    } finally {
+      scanning = false;
+    }
+  }
   async function groups() {
     const list = [];
     for (const key of await storage.keys())
@@ -699,6 +847,9 @@ export function bridge({
     });
   }
   return {
+    submit,
+    settings,
+    scan,
     accept,
     unknown: () =>
       [...active.values()].flatMap((r) =>

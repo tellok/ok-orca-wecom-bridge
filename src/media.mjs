@@ -149,3 +149,20 @@ export async function upload(ws, target, token, name, kind = 'image', digest) {
 }
 import { createHash } from 'node:crypto';
 export const checksum = (buf) => createHash('sha256').update(buf).digest('hex');
+
+// Freeze the checked bytes for retries, separate from later edits in the chat's staging area.
+export async function stageNotification(session, token, name, kind) {
+  if (![session, token].every((id) => /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)))
+    throw Error('无效会话');
+  const buf = await attachment('notify/' + session, name, kind);
+  const dest = folder(token);
+  await mkdir(dest, { recursive: true, mode: 0o700 });
+  if ((await realpath(dest)) !== dest) throw Error('异常路径');
+  const digest = checksum(buf);
+  try {
+    await writeFile(join(dest, name), buf, { flag: 'wx', mode: 0o600 });
+  } catch (e) {
+    if (e.code !== 'EEXIST' || checksum(await attachment(token, name, kind)) !== digest) throw e;
+  }
+  return digest;
+}
