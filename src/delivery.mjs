@@ -1,3 +1,4 @@
+import { draw } from './openers.mjs';
 import { deliveryHistory } from './history.mjs';
 import { randomUUID } from 'node:crypto';
 import { hash, ensureRoom, sendNow, route, outputs } from './session.mjs';
@@ -134,7 +135,16 @@ export function bridge({
     next.then(release, release);
     return next;
   }
-  const save = async (r) => storage.set(prefix + r.key, structuredClone(r));
+  // The host validates JSON before writing. structuredClone preserves undefined.
+  const save = async (r) => {
+    try {
+      await storage.set(prefix + r.key, JSON.parse(JSON.stringify(r)));
+    } catch (error) {
+      log('warn', 'storage.room_failed', { room: r.key, pending: r.jobs.length, code: error?.code });
+      throw error;
+    }
+  };
+  const decks = new Map();
   const ready = (item) => !item.unknown && !item.inFlight;
   const choice = (r, item) => r.key + ':' + hash(item.id, item.attempts);
   async function cleanup(r, tokens) {
@@ -187,12 +197,26 @@ export function bridge({
       if (r.seen.includes(mid)) return log('debug', 'input.duplicate', trace);
       errors.delete(key);
       if (!r.alias && (b.chatname || b.chat_name)) r.title = info.title;
+      const deckKey = 'ack-' + key;
+      if (!decks.has(key)) {
+        try {
+          decks.set(key, await storage.get(deckKey));
+        } catch {
+          log('warn', 'progress.load_failed', trace);
+        }
+      }
       const job = { token: trace.token, start };
       log('debug', 'input.ready', { ...trace, pending: r.jobs.length, ms: Date.now() - start });
       const ack = setTimeout(
         () => {
-          if (alive() && !job.notified)
-            post(ws, r.target, '正在处理中，完成后会在这里回复。').catch(() => log('warn', 'progress.failed', trace));
+          if (!alive() || job.notified) return;
+          const { line, state } = draw(decks.get(key));
+          decks.set(key, state);
+          serial(deckKey, () => storage.set(deckKey, state)).catch(() => log('warn', 'progress.save_failed', trace));
+          post(ws, r.target, line).then(
+            () => log('debug', 'progress.sent', { ...trace, item: state.last }),
+            () => log('warn', 'progress.failed', trace),
+          );
         },
         Math.max(0, 3000 - (Date.now() - start)),
       );
@@ -250,7 +274,8 @@ export function bridge({
   async function drain(r, failed, deferProgress = false) {
     while (r.outbox?.length) {
       const available = (x) => ready(x) && (!failed.has(x) || x.remaining?.length === 0);
-      const delayed = (x) => x.progress && (x.attempts || x.recover);
+      // Without a proven conclusion, replay newly recovered rows in their original order.
+      const delayed = (x) => x.progress && (x.attempts || (x.recover && x.remaining !== undefined));
       const item = r.outbox.find((x) => available(x) && !delayed(x)) ?? (!deferProgress && r.outbox.find(available));
       if (!item) {
         if (!deferProgress && [...failed].some((x) => r.outbox.includes(x))) throw Error('进度投递失败');
@@ -314,7 +339,7 @@ export function bridge({
       log('info', 'outbox.sent', { ...trace, ms: Date.now() - item.lastAttempt });
       acknowledge(r, item);
       r.outbox.splice(r.outbox.indexOf(item), 1);
-      for (const j of r.jobs) j.notified = true;
+      for (const j of r.jobs) if (j.token === item.token) j.notified = true;
       await save(r);
       await cleanup(r, [item.token]);
     }
@@ -434,9 +459,9 @@ export function bridge({
               text,
               time: Date.now(),
               start: job.start,
-              recover: job.recover,
+              recover: !!job.recover,
               conclusion,
-              scope: scopes.get(row.parent),
+              scope: scopes.get(row.parent) ?? null,
               progress: !conclusion && (progressTurns.has(row.parent) || lastTool.get(row.parent) > row.ordinal),
             });
         }
@@ -489,7 +514,7 @@ export function bridge({
         for (const item of [...(r.outbox || []), ...batch]) {
           if (progressIds.has(item.id)) {
             item.progress = true;
-            item.scope = progressIds.get(item.id);
+            item.scope = progressIds.get(item.id) ?? null;
           }
           if (finalIds.has(item.id)) {
             delete item.remaining;
