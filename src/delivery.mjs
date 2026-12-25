@@ -19,22 +19,60 @@ export function split(text) {
   if (chunk) result.push(chunk);
   return result;
 }
-// Only the last public output of an unambiguous successful task can retire progress.
+// A worker can serve several dispatches. Its address and the room are not task IDs.
+// Map each progress scope to ALL the terminal message rows needed to retire it.
 function conclusions(rows, turns, done) {
-  const ids = new Set();
-  for (const { token } of done) {
-    const chain = turns.filter((t) => t.owners.has(token));
-    const end = chain.at(-1);
-    if (
-      !end ||
-      end.progress ||
-      chain.some((t) => t.owners.size !== 1 || t.state !== 'completed' || t.outcome !== 'success' || t.workerFailed)
-    )
-      continue;
-    const tail = rows.findLast((r) => r.parent === end.id);
-    if (tail?.kind === 'message' && tail.role === 'assistant') ids.add(tail.id);
+  const required = new Map(),
+    finals = new Set(),
+    scopes = new Map();
+  const tails = new Map();
+  for (const row of rows) if (row.parent) tails.set(row.parent, row);
+  const success = (t) => t.owners.size === 1 && t.state === 'completed' && t.outcome === 'success' && !t.workerFailed;
+  const collect = (t) => {
+    const tail = tails.get(t.id);
+    if (tail?.kind !== 'message' || tail.role !== 'assistant' || !tail.id) return;
+    finals.add(tail.id);
+    return tail.id;
+  };
+  for (const turn of turns) {
+    if (turn.continuation) scopes.set(turn.id, hash(turn.token, turn.dispatches));
   }
-  return ids;
+  for (const token of new Set(turns.map((t) => t.token))) {
+    const chain = turns.filter((t) => t.owners.has(token));
+    const root = chain.filter((t) => !t.continuation);
+    if (root.length !== 1 || !success(root[0])) continue;
+    const complete = done.some((j) => j.token === token);
+    const dispatches = new Set(chain.flatMap((t) => [...t.spawned]));
+    if (!dispatches.size) {
+      if (complete && chain.length === 1) {
+        const id = collect(root[0]);
+        if (id) required.set(token, [id]);
+      }
+      continue;
+    }
+    // Nested work can depend on another dispatch. Require the whole chain there.
+    const nested = chain.some((t) => t.continuation && t.spawned.size);
+    const all = [];
+    for (const dispatch of dispatches) {
+      const related = chain.filter((t) => t.dispatches.includes(dispatch));
+      const terminal = related.filter((t) => !t.progress);
+      if (
+        terminal.length !== 1 ||
+        terminal[0] !== related.at(-1) ||
+        related.some((t) => !success(t) || t.dispatches.length !== 1)
+      )
+        continue;
+      const id = collect(terminal[0]);
+      if (!id) continue;
+      all.push(id);
+      if (!nested) required.set(hash(token, [dispatch]), [id]);
+    }
+    if (complete && all.length === dispatches.size && chain.every(success)) {
+      required.set(token, all);
+      if (nested) for (const dispatch of dispatches) required.set(hash(token, [dispatch]), all);
+    }
+  }
+  return { required, finals, scopes };
 }
 
 function recoveryText(item) {
@@ -44,7 +82,18 @@ function recoveryText(item) {
     : '';
   const type = item.progress ? '进度' : item.conclusion ? '结论' : '回复';
   const source = item.start ? ' 的请求' : ' 入箱';
-  return '【补发' + type + '｜' + stamp + source + ' · ' + hash(item.token || item.id).slice(0, 6) + '】\n' + item.text;
+  return (
+    '【补发' +
+    type +
+    '｜' +
+    stamp +
+    source +
+    ' · ' +
+    hash(item.token || item.id).slice(0, 6) +
+    (item.scope ? ' / ' + item.scope.slice(0, 6) : '') +
+    '】\n' +
+    item.text
+  );
 }
 
 // Keep the evidence on the pending item, even after the job and sent list are released.
@@ -357,7 +406,7 @@ export function bridge({
         rows.some((x) => x.role === 'user' && x.ordinal <= end && x.text.startsWith('[wecom:' + j.token + ']')),
       );
       const done = settled.filter((j) => !waiting.has(j.token));
-      const finals = conclusions(rows, turns, done);
+      const { required, finals, scopes } = conclusions(rows, turns, done);
       const proofs = new Map();
       const progressTurns = new Set(turns.filter((t) => t.progress).map((t) => t.id));
       const lastTool = new Map();
@@ -375,7 +424,7 @@ export function bridge({
         const echo = !count && job.echoes?.includes(hash(row.text.trim()));
         const parts = split(echo ? row.text.trim() : row.text);
         const ids = parts.map((_, i) => hash(key, count, i));
-        if (conclusion) proofs.set(row.token, ids);
+        if (conclusion) proofs.set(row.id, ids);
         if (echo) continue;
         for (const [i, text] of parts.entries()) {
           if (!r.sent.includes(row.id + '-' + i))
@@ -387,6 +436,7 @@ export function bridge({
               start: job.start,
               recover: job.recover,
               conclusion,
+              scope: scopes.get(row.parent),
               progress: !conclusion && (progressTurns.has(row.parent) || lastTool.get(row.parent) > row.ordinal),
             });
         }
@@ -434,16 +484,23 @@ export function bridge({
         });
       await serial(r.key, async () => {
         stage = 'enqueue';
-        const progressIds = new Set(batch.filter((x) => x.progress).map((x) => x.id));
+        const progressIds = new Map(batch.filter((x) => x.progress).map((x) => [x.id, x.scope]));
+        const finalIds = new Set([...proofs.values()].flat());
         for (const item of [...(r.outbox || []), ...batch]) {
-          if (progressIds.has(item.id)) item.progress = true;
-          const ids = proofs.get(item.token);
-          if (!ids) continue;
-          if (ids.includes(item.id)) {
+          if (progressIds.has(item.id)) {
+            item.progress = true;
+            item.scope = progressIds.get(item.id);
+          }
+          if (finalIds.has(item.id)) {
             delete item.remaining;
             item.progress = false;
             item.conclusion = true;
-          } else if (item.progress) item.remaining = ids.filter((id) => !r.sent.includes(id));
+          } else if (item.progress && jobs.some((j) => j.token === item.token)) {
+            const evidence = required.get(item.scope || item.token);
+            if (evidence?.every((id) => proofs.has(id)))
+              item.remaining = evidence.flatMap((id) => proofs.get(id)).filter((id) => !r.sent.includes(id));
+            else delete item.remaining;
+          }
         }
         for (const job of jobs)
           if (batch.some((x) => x.token === job.token && !r.sent.includes(x.id))) delete job.recover;

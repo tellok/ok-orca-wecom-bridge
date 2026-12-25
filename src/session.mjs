@@ -162,6 +162,8 @@ export function outputs(rows, tokens) {
         ...row,
         token,
         owners,
+        dispatches: [...new Set((tasks || []).map((m) => m.task.dispatch))],
+        spawned: new Set(),
         workerFailed: tasks?.some((m) => m.terminal && m.outcome !== 'succeeded'),
         continuation: !!tasks,
         progress: tasks?.some((m) => !m.terminal),
@@ -177,6 +179,7 @@ export function outputs(rows, tokens) {
       const owner = turns.get(row.parent);
       if (!owner) continue;
       const { dispatch, worker } = row.followUp;
+      owner.spawned.add(dispatch);
       const task = pending.get(dispatch);
       if (!task) pending.set(dispatch, { dispatch, worker, token: owner.token, tokens: new Set(owner.owners) });
       else if (task.worker.address === worker.address && task.worker.orcaSessionId === worker.orcaSessionId)
@@ -196,6 +199,7 @@ export function outputs(rows, tokens) {
         )
       )
         continue;
+      owner.spawned.add(row.dispatch);
       if (!pending.has(row.dispatch))
         pending.set(row.dispatch, {
           dispatch: row.dispatch,

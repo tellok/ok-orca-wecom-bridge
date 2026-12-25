@@ -28888,6 +28888,8 @@ function outputs(rows, tokens) {
         ...row,
         token,
         owners,
+        dispatches: [...new Set((tasks || []).map((m) => m.task.dispatch))],
+        spawned: /* @__PURE__ */ new Set(),
         workerFailed: tasks?.some((m) => m.terminal && m.outcome !== "succeeded"),
         continuation: !!tasks,
         progress: tasks?.some((m) => !m.terminal)
@@ -28902,6 +28904,7 @@ function outputs(rows, tokens) {
       const owner = turns.get(row.parent);
       if (!owner) continue;
       const { dispatch, worker } = row.followUp;
+      owner.spawned.add(dispatch);
       const task = pending.get(dispatch);
       if (!task) pending.set(dispatch, { dispatch, worker, token: owner.token, tokens: new Set(owner.owners) });
       else if (task.worker.address === worker.address && task.worker.orcaSessionId === worker.orcaSessionId)
@@ -28912,6 +28915,7 @@ function outputs(rows, tokens) {
       if (!owner || !row.dispatch || !row.worker?.address || !row.worker.orcaSessionId) continue;
       if (!row.parent && !(Number.isFinite(row.observed) && Number.isFinite(owner.started) && row.observed >= owner.started && (owner.ended == null ? owner.state === "running" : row.observed <= owner.ended)))
         continue;
+      owner.spawned.add(row.dispatch);
       if (!pending.has(row.dispatch))
         pending.set(row.dispatch, {
           dispatch: row.dispatch,
@@ -29118,23 +29122,57 @@ function split(text) {
   return result;
 }
 function conclusions(rows, turns, done) {
-  const ids = /* @__PURE__ */ new Set();
-  for (const { token } of done) {
-    const chain = turns.filter((t) => t.owners.has(token));
-    const end = chain.at(-1);
-    if (!end || end.progress || chain.some((t) => t.owners.size !== 1 || t.state !== "completed" || t.outcome !== "success" || t.workerFailed))
-      continue;
-    const tail = rows.findLast((r) => r.parent === end.id);
-    if (tail?.kind === "message" && tail.role === "assistant") ids.add(tail.id);
+  const required = /* @__PURE__ */ new Map(), finals = /* @__PURE__ */ new Set(), scopes = /* @__PURE__ */ new Map();
+  const tails = /* @__PURE__ */ new Map();
+  for (const row of rows) if (row.parent) tails.set(row.parent, row);
+  const success = (t) => t.owners.size === 1 && t.state === "completed" && t.outcome === "success" && !t.workerFailed;
+  const collect = (t) => {
+    const tail = tails.get(t.id);
+    if (tail?.kind !== "message" || tail.role !== "assistant" || !tail.id) return;
+    finals.add(tail.id);
+    return tail.id;
+  };
+  for (const turn of turns) {
+    if (turn.continuation) scopes.set(turn.id, hash(turn.token, turn.dispatches));
   }
-  return ids;
+  for (const token of new Set(turns.map((t) => t.token))) {
+    const chain = turns.filter((t) => t.owners.has(token));
+    const root2 = chain.filter((t) => !t.continuation);
+    if (root2.length !== 1 || !success(root2[0])) continue;
+    const complete = done.some((j) => j.token === token);
+    const dispatches = new Set(chain.flatMap((t) => [...t.spawned]));
+    if (!dispatches.size) {
+      if (complete && chain.length === 1) {
+        const id = collect(root2[0]);
+        if (id) required.set(token, [id]);
+      }
+      continue;
+    }
+    const nested = chain.some((t) => t.continuation && t.spawned.size);
+    const all = [];
+    for (const dispatch of dispatches) {
+      const related = chain.filter((t) => t.dispatches.includes(dispatch));
+      const terminal = related.filter((t) => !t.progress);
+      if (terminal.length !== 1 || terminal[0] !== related.at(-1) || related.some((t) => !success(t) || t.dispatches.length !== 1))
+        continue;
+      const id = collect(terminal[0]);
+      if (!id) continue;
+      all.push(id);
+      if (!nested) required.set(hash(token, [dispatch]), [id]);
+    }
+    if (complete && all.length === dispatches.size && chain.every(success)) {
+      required.set(token, all);
+      if (nested) for (const dispatch of dispatches) required.set(hash(token, [dispatch]), all);
+    }
+  }
+  return { required, finals, scopes };
 }
 function recoveryText(item) {
   const date = new Date(item.start ?? item.time);
   const stamp = Number.isFinite(date.getTime()) ? date.toLocaleString("sv-SE", { timeZone: "Asia/Shanghai" }).slice(5, 19) : "";
   const type = item.progress ? "\u8FDB\u5EA6" : item.conclusion ? "\u7ED3\u8BBA" : "\u56DE\u590D";
   const source2 = item.start ? " \u7684\u8BF7\u6C42" : " \u5165\u7BB1";
-  return "\u3010\u8865\u53D1" + type + "\uFF5C" + stamp + source2 + " \xB7 " + hash(item.token || item.id).slice(0, 6) + "\u3011\n" + item.text;
+  return "\u3010\u8865\u53D1" + type + "\uFF5C" + stamp + source2 + " \xB7 " + hash(item.token || item.id).slice(0, 6) + (item.scope ? " / " + item.scope.slice(0, 6) : "") + "\u3011\n" + item.text;
 }
 function acknowledge(room, item) {
   if (room.jobs.length) room.sent.push(item.id);
@@ -29429,7 +29467,7 @@ function bridge({
         (j) => rows.some((x) => x.role === "user" && x.ordinal <= end && x.text.startsWith("[wecom:" + j.token + "]"))
       );
       const done = settled.filter((j) => !waiting.has(j.token));
-      const finals = conclusions(rows, turns, done);
+      const { required, finals, scopes } = conclusions(rows, turns, done);
       const proofs = /* @__PURE__ */ new Map();
       const progressTurns = new Set(turns.filter((t) => t.progress).map((t) => t.id));
       const lastTool = /* @__PURE__ */ new Map();
@@ -29446,7 +29484,7 @@ function bridge({
         const echo = !count && job.echoes?.includes(hash(row.text.trim()));
         const parts = split(echo ? row.text.trim() : row.text);
         const ids = parts.map((_, i) => hash(key2, count, i));
-        if (conclusion) proofs.set(row.token, ids);
+        if (conclusion) proofs.set(row.id, ids);
         if (echo) continue;
         for (const [i, text] of parts.entries()) {
           if (!r.sent.includes(row.id + "-" + i))
@@ -29458,6 +29496,7 @@ function bridge({
               start: job.start,
               recover: job.recover,
               conclusion,
+              scope: scopes.get(row.parent),
               progress: !conclusion && (progressTurns.has(row.parent) || lastTool.get(row.parent) > row.ordinal)
             });
         }
@@ -29499,16 +29538,23 @@ function bridge({
         });
       await serial(r.key, async () => {
         stage = "enqueue";
-        const progressIds = new Set(batch.filter((x) => x.progress).map((x) => x.id));
+        const progressIds = new Map(batch.filter((x) => x.progress).map((x) => [x.id, x.scope]));
+        const finalIds = new Set([...proofs.values()].flat());
         for (const item of [...r.outbox || [], ...batch]) {
-          if (progressIds.has(item.id)) item.progress = true;
-          const ids = proofs.get(item.token);
-          if (!ids) continue;
-          if (ids.includes(item.id)) {
+          if (progressIds.has(item.id)) {
+            item.progress = true;
+            item.scope = progressIds.get(item.id);
+          }
+          if (finalIds.has(item.id)) {
             delete item.remaining;
             item.progress = false;
             item.conclusion = true;
-          } else if (item.progress) item.remaining = ids.filter((id) => !r.sent.includes(id));
+          } else if (item.progress && jobs.some((j) => j.token === item.token)) {
+            const evidence = required.get(item.scope || item.token);
+            if (evidence?.every((id) => proofs.has(id)))
+              item.remaining = evidence.flatMap((id) => proofs.get(id)).filter((id) => !r.sent.includes(id));
+            else delete item.remaining;
+          }
         }
         for (const job of jobs)
           if (batch.some((x) => x.token === job.token && !r.sent.includes(x.id))) delete job.recover;
