@@ -1,5 +1,11 @@
 # ok-orca-wecom-bridge
 
+## 0.7.4
+
+### Patch Changes
+
+- e8f014a: 修复同一轮对话追加委派时过早释放交付凭证导致图片发送失败的问题。
+
 ## 0.7.3
 
 ### Patch Changes
