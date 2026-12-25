@@ -4,6 +4,7 @@ import { domains } from './video.mjs';
 
 const stages = new Set([
   'missing_video',
+  'missing_image',
   'missing_url',
   'invalid_url',
   'blocked_domain',
@@ -59,9 +60,11 @@ export async function diagnostics(orca) {
       }
       if (stages.has(fields.stage)) entry.stage = fields.stage;
       if (domains.includes(fields.domain)) entry.domain = fields.domain;
-      if (['mp4', 'mov', 'avi', 'webm'].includes(fields.container)) entry.container = fields.container;
+      if (['mp4', 'mov', 'avi', 'webm', 'png', 'jpg', 'gif', 'webp'].includes(fields.container))
+        entry.container = fields.container;
       for (const field of [
         'hasVideo',
+        'hasImage',
         'hasUrl',
         'hasKey',
         'allowed',

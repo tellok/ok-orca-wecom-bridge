@@ -1,5 +1,5 @@
 import { CacheFull } from './cache.mjs';
-import { downloadVideo, mediaUrl, previews, TooLarge } from './video.mjs';
+import { downloadMedia, downloadVideo, mediaUrl, previews, TooLarge } from './video.mjs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { mkdir, writeFile, readdir, open, realpath } from 'node:fs/promises';
@@ -10,8 +10,9 @@ const items = (x) => (Array.isArray(x?.mixed?.msg_item) ? x.mixed.msg_item : [x]
 export function parts(b) {
   return [...items(b), ...items(b.quote)].filter(Boolean);
 }
+const imageLimit = 10 * 1024 * 1024;
 function format(buf) {
-  if (buf.length > 10 * 1024 * 1024) throw Error('图片过大');
+  if (buf.length > imageLimit) throw Error('图片过大');
   const magic = buf.subarray(0, 8).toString('hex');
   if (magic === '89504e470d0a1a0a') return 'png';
   if (magic.startsWith('ffd8ff')) return 'jpg';
@@ -19,7 +20,12 @@ function format(buf) {
   if (buf.toString('ascii', 8, 12) === 'WEBP') return 'webp';
   throw Error('未知图片');
 }
-export async function prompt(ws, b, token, { video, request, preview = previews, cache, log = () => {} } = {}) {
+export async function prompt(
+  _ws,
+  b,
+  token,
+  { video, request, transport, preview = previews, cache, log = () => {} } = {},
+) {
   const out = folder(token);
   await mkdir(out, { recursive: true, mode: 0o700 });
   const store = (path, data) =>
@@ -59,22 +65,21 @@ export async function prompt(ws, b, token, { video, request, preview = previews,
           image: type === 'image',
           quoted: source === b.quote,
         };
-        if (trace.video)
-          Object.assign(trace, {
-            hasVideo: !!media,
-            hasUrl: typeof media?.url === 'string' && !!media.url.trim(),
-            hasKey: !!media?.aeskey,
-          });
+        trace[trace.video ? 'hasVideo' : 'hasImage'] = !!media;
+        trace.hasUrl = typeof media?.url === 'string' && !!media.url.trim();
+        trace.hasKey = !!media?.aeskey;
         const started = Date.now();
         log('debug', 'media.start', trace);
         try {
           if (trace.video && video) mediaUrl(media?.url, trace);
-          const { buffer, ext } =
-            type === 'video'
-              ? await (video ? video(media) : downloadVideo(media, request, trace))
-              : await ws.downloadFile(mediaUrl(media?.url), media.aeskey);
-          const path = join(base, token, ++i + '.' + (type === 'video' ? ext : format(buffer)));
-          if (trace.video) trace.stage = 'store';
+          const result = trace.video
+            ? await (video ? video(media) : downloadVideo(media, request, trace, transport))
+            : { buffer: await downloadMedia(media, imageLimit, request, trace, transport) };
+          const { buffer } = result;
+          trace.stage = 'container';
+          trace.container = trace.video ? result.ext : format(buffer);
+          const path = join(base, token, ++i + '.' + trace.container);
+          trace.stage = 'store';
           await store(path, buffer);
           log('info', 'media.saved', { ...trace, bytes: buffer.length, ms: Date.now() - started });
           if (type === 'image') {
@@ -98,7 +103,7 @@ export async function prompt(ws, b, token, { video, request, preview = previews,
           }
           lines.push(
             title +
-              (error instanceof TooLarge ? '超过 100 MiB 上限' : '未能读取') +
+              (error instanceof TooLarge ? (trace.video ? '超过 100 MiB 上限' : '超过 10 MiB 上限') : '未能读取') +
               '。请明确告知用户并请其重新发送，不能猜测内容。',
           );
         }

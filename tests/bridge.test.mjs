@@ -1,3 +1,4 @@
+import { imageFixture, png } from './image-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import manifest from '../orca-plugin.json' with { type: 'json' };
@@ -130,22 +131,19 @@ test('引用和混合图片，拒绝符号链接，上传到原会话', async (t
   const token = randomUUID(),
     out = folder(token);
   t.after(() => rm(dirname(out), { recursive: true, force: true }));
+  const fixture = imageFixture('https://example.qq.com/x');
   const b = {
     ...body,
     mixed: { msg_item: [{ text: { content: '看图' } }] },
-    quote: { image: { url: 'https://example.qq.com/x', aeskey: 'key' } },
+    quote: { image: fixture.image },
   };
-  const buffer = Buffer.from('89504e470d0a1a0a', 'hex');
+  const buffer = png;
   const ws = {
-    downloadFile: async (u, k) => {
-      assert.equal(k, 'key');
-      return { buffer };
-    },
     uploadMedia: async () => ({ media_id: 'media' }),
     sendMediaMessage: async (...a) => assert.deepEqual(a, ['room', 'image', 'media']),
   };
   assert.equal(parts(b).length, 2);
-  assert.match(await prompt(ws, b, token), /1.png/);
+  assert.match(await prompt(ws, b, token, { request: fixture.request }), /1.png/);
   await writeFile(join(out, 'ok.png'), buffer);
   await symlink('ok.png', join(out, 'link.png'));
   assert.deepEqual(await images(token), ['ok.png']);
