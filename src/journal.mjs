@@ -155,3 +155,20 @@ export async function correlateMail(rows, session, db) {
     });
   }
 }
+
+// A missing list entry alone also occurs during startup and account changes.
+export async function deletedChat(
+  id,
+  db = join(homedir(), 'Library/Application Support/orca/agent-session-domain.db'),
+) {
+  if (typeof id !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) throw Error('无效会话');
+  const sql = `SELECT EXISTS (
+    SELECT 1 FROM agent_session_store_meta
+    WHERE key='chat.deleted:${id}' AND json_extract(value,'$.chatId')='${id}'
+      AND json_type(value,'$.sessionIds')='array'
+      AND EXISTS (SELECT 1 FROM json_each(agent_session_store_meta.value,'$.sessionIds') WHERE value='${id}')
+      AND NOT EXISTS (SELECT 1 FROM agent_session_records WHERE session_id='${id}')
+  )`;
+  const { stdout } = await run('/usr/bin/sqlite3', ['-readonly', '-cmd', '.timeout 2000', db, sql], { timeout: 4000 });
+  return stdout.trim() === '1';
+}
