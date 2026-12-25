@@ -35,13 +35,13 @@ for (const [kind, title] of Object.entries({
       title,
       description:
         title +
-        '到当前会话唯一绑定的企微群。仅显式要求或确需交付时使用，不要重复自动回复。pending 只表示待核验，未确认送达。',
+        '到当前会话唯一绑定的企微群。仅显式要求或确需交付时使用，独立调用即使同文也会分别发送，不要重复提交。pending 只表示待核验，未确认送达。',
       inputSchema: schema,
       outputSchema: {
-        id: z.string().describe('本次投递的去重标识'),
+        acceptedAt: z.number().int().describe('本机受理时间，非送达确认'),
         status: z.literal('pending').describe('等待宿主核实来源，不表示已投递'),
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
     async (args) => {
       try {

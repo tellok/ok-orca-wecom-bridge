@@ -3,7 +3,7 @@ import { join, dirname } from 'node:path';
 
 export const MiB = 1024 * 1024;
 const key = 'media-cache-limit-mib';
-const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+const uuid = /^[a-f0-9]{64}$|^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 const input = /^\d+\.(png|jpg|webp|gif|mp4|mov|avi|webm)(-frame-\d+\.(jpg|png))?$/;
 const output = /^[^.].*\.(png|jpe?g|pdf|txt|md|csv|docx|xlsx|pptx|zip|json)$/i;
 export class CacheFull extends Error {}
@@ -20,11 +20,11 @@ async function directory(path) {
   return s;
 }
 // Treat an input and its derived files as one eviction unit. Never recursively delete a tree.
-async function inspect(root, taskId) {
-  const path = join(root, taskId);
+async function inspect(root, mediaKey) {
+  const path = join(root, mediaKey);
   const dir = await directory(path);
   if (!dir) return;
-  const entry = { path, taskId, used: dir.mtimeMs, files: [], size: 0 };
+  const entry = { path, mediaKey, used: dir.mtimeMs, files: [], size: 0 };
   for (const [folder, allowed] of [
     [path, input],
     [join(path, 'out'), output],
@@ -60,12 +60,6 @@ export async function mediaCache(root, storage) {
   const saved = await storage.get(key);
   let limit = validLimit(saved) ? saved : 1024;
   const pinned = new Set();
-  // Include inactive bindings, not just the account currently connected.
-  for (const id of await storage.keys()) {
-    if (!id.startsWith('room-')) continue;
-    const room = await storage.get(id);
-    for (const item of [...(room?.jobs || []), ...(room?.outbox || [])]) if (item.taskId) pinned.add(item.taskId);
-  }
   await mkdir(root, { recursive: true, mode: 0o700 });
   await directory(root);
   let tail = Promise.resolve();
@@ -85,7 +79,7 @@ export async function mediaCache(root, storage) {
       if (!row) continue;
       entries.push(row);
       bytes += row.size;
-      if (pinned.has(row.taskId)) protectedBytes += row.size;
+      if (pinned.has(row.mediaKey)) protectedBytes += row.size;
     }
     return { entries, bytes, protectedBytes, limit };
   }
@@ -94,8 +88,8 @@ export async function mediaCache(root, storage) {
     const budget = limit * MiB - extra;
     if (extra && data.protectedBytes > budget) throw new CacheFull();
     let changed = false;
-    for (const row of data.entries.sort((a, b) => a.used - b.used || a.taskId.localeCompare(b.taskId))) {
-      if (pinned.has(row.taskId) || (row.size && data.bytes <= budget)) continue;
+    for (const row of data.entries.sort((a, b) => a.used - b.used || a.mediaKey.localeCompare(b.mediaKey))) {
+      if (pinned.has(row.mediaKey) || (row.size && data.bytes <= budget)) continue;
       await evict(row);
       data.bytes -= row.size;
       changed = true;
@@ -106,12 +100,12 @@ export async function mediaCache(root, storage) {
   }
   await trim();
   return {
-    pin(taskId) {
-      pinned.add(taskId);
+    pin(mediaKey) {
+      pinned.add(mediaKey);
     },
-    release(taskIds) {
+    release(mediaKeys) {
       return serial(async () => {
-        for (const t of taskIds) {
+        for (const t of mediaKeys) {
           if (!uuid.test(t)) continue;
           const path = join(root, t);
           if (await directory(path)) {
@@ -123,12 +117,12 @@ export async function mediaCache(root, storage) {
         return trim();
       });
     },
-    write(taskId, path, buffer) {
+    write(mediaKey, path, buffer) {
       return serial(async () => {
         if (
-          !uuid.test(taskId) ||
-          !pinned.has(taskId) ||
-          dirname(path) !== join(root, taskId) ||
+          !uuid.test(mediaKey) ||
+          !pinned.has(mediaKey) ||
+          dirname(path) !== join(root, mediaKey) ||
           !input.test(path.slice(dirname(path).length + 1)) ||
           !(await directory(dirname(path)))
         )

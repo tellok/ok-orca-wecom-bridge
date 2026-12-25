@@ -111,14 +111,9 @@ export default async function activate(orca) {
       },
     });
     if (!alive()) return;
-    let count = 0;
     current.timer = setInterval(() => {
-      if (current.conflict || !ws.isConnected) return;
-      if (++count % 6 === 0) {
-        router.scan().catch(() => log('warn', 'notify.scan_failed'));
-        router.poll().catch(() => log('warn', 'poll.failed'));
-      } else router.flush().catch(() => log('warn', 'poll.failed'));
-    }, 1000);
+      if (!current.conflict && ws.isConnected) router.poll().catch(() => log('warn', 'poll.failed'));
+    }, 3000);
     ws.connect();
   }
   async function bind(args) {
@@ -155,7 +150,7 @@ export default async function activate(orca) {
         ' MiB · 使用中 ' +
         (protectedBytes / MiB).toFixed(1) +
         ' MiB' +
-        (bytes > limit * MiB ? '，任务结束后继续清理' : ''),
+        (bytes > limit * MiB ? '，接收结束后继续清理' : ''),
     };
   }
   handle('cache', async (value) => {

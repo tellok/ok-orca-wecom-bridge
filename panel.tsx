@@ -137,7 +137,7 @@ export default function Panel() {
       <Button onPress={() => request('mcp')}>为当前 Bot 配置或更新 MCP 工具</Button>
       <Text>{read(usage)}</Text>
       <Input label="媒体缓存上限（MiB）" value={read(cacheLimit)} onChange={(v) => set(cacheLimit, v)} />
-      <Text>调低上限会立即清理最近最少使用的已完成附件。处理中和待发送的文件会保留。</Text>
+      <Text>调低上限会立即清理最近最少使用的已完成附件。正在接收的文件会保留。</Text>
       <Button disabled={!read(cacheLimit) || read(busy)} onPress={() => request('cache')}>
         应用缓存上限
       </Button>

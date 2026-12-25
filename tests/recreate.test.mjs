@@ -123,11 +123,11 @@ test('轮询中并发提及只重建一次，保留别名、隔离旧任务且�
     [f.fresh, 'one'],
     [f.fresh, 'two'],
   ]);
-  assert.equal(f.room().jobs.length, 2);
+  assert.equal(f.room().inputs.length, 2);
   assert.equal(f.room().after, undefined);
-  assert.deepEqual(f.room().sent, []);
+  assert.deepEqual(f.room().forwarded, []);
   assert.equal(f.room().outbox, undefined);
-  assert.equal([...f.data.entries()].find(([k]) => k.startsWith('retired-'))[1].jobs[0].taskId, 'old');
+  assert.deepEqual(f.room().inputs, ['orca:one', 'orca:two']);
   assert.equal(await restart.submit({ token: 'old', kind: 'text', text: 'late' }), null);
   assert.ok(f.events.includes('session.deleted_confirmed') && f.events.includes('session.recreated'));
 });

@@ -36753,13 +36753,13 @@ for (const [kind, title] of Object.entries({
     "wecom_send_" + kind,
     {
       title,
-      description: title + "\u5230\u5F53\u524D\u4F1A\u8BDD\u552F\u4E00\u7ED1\u5B9A\u7684\u4F01\u5FAE\u7FA4\u3002\u4EC5\u663E\u5F0F\u8981\u6C42\u6216\u786E\u9700\u4EA4\u4ED8\u65F6\u4F7F\u7528\uFF0C\u4E0D\u8981\u91CD\u590D\u81EA\u52A8\u56DE\u590D\u3002pending \u53EA\u8868\u793A\u5F85\u6838\u9A8C\uFF0C\u672A\u786E\u8BA4\u9001\u8FBE\u3002",
+      description: title + "\u5230\u5F53\u524D\u4F1A\u8BDD\u552F\u4E00\u7ED1\u5B9A\u7684\u4F01\u5FAE\u7FA4\u3002\u4EC5\u663E\u5F0F\u8981\u6C42\u6216\u786E\u9700\u4EA4\u4ED8\u65F6\u4F7F\u7528\uFF0C\u72EC\u7ACB\u8C03\u7528\u5373\u4F7F\u540C\u6587\u4E5F\u4F1A\u5206\u522B\u53D1\u9001\uFF0C\u4E0D\u8981\u91CD\u590D\u63D0\u4EA4\u3002pending \u53EA\u8868\u793A\u5F85\u6838\u9A8C\uFF0C\u672A\u786E\u8BA4\u9001\u8FBE\u3002",
       inputSchema: schema,
       outputSchema: {
-        id: external_exports.string().describe("\u672C\u6B21\u6295\u9012\u7684\u53BB\u91CD\u6807\u8BC6"),
+        acceptedAt: external_exports.number().int().describe("\u672C\u673A\u53D7\u7406\u65F6\u95F4\uFF0C\u975E\u9001\u8FBE\u786E\u8BA4"),
         status: external_exports.literal("pending").describe("\u7B49\u5F85\u5BBF\u4E3B\u6838\u5B9E\u6765\u6E90\uFF0C\u4E0D\u8868\u793A\u5DF2\u6295\u9012")
       },
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
     },
     async (args) => {
       try {

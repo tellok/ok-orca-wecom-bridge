@@ -54,21 +54,20 @@ test('并发入库不超限，申请失败不误删其他仍可用的文件', as
   assert.equal((await cache.stats()).bytes, MiB);
   await assert.rejects(lstat(a.file), { code: 'ENOENT' });
 });
-test('重启恢复所有绑定的任务与待发附件保护，释放后才执行缩容', async (t) => {
-  const { create, start, storage } = await setup(t);
-  const a = await create(),
+test('仅保护接收中的媒体，释放后缩容且重启不恢复旧任务锁', async (t) => {
+  const { create, start, storage } = await setup(t),
+    a = await create(),
     b = await create();
   storage.set('room-a', { jobs: [{ taskId: a.id }] });
-  storage.set('room-b', { outbox: [{ taskId: b.id }] });
   for (const x of [a, b]) await writeFile(x.file, Buffer.alloc(800000));
   const cache = await start();
-  const info = await cache.resize(1);
-  assert.equal(info.protectedBytes, 1600000);
-  const restored = await start();
-  assert.equal((await restored.stats()).bytes, 1600000);
-  await restored.release([a.id]);
-  assert.equal((await restored.stats()).bytes, 800000);
+  cache.pin(a.id);
+  cache.pin(b.id);
+  assert.equal((await cache.resize(1)).protectedBytes, 1600000);
+  await cache.release([a.id]);
+  assert.equal((await cache.stats()).bytes, 800000);
   assert.equal((await lstat(b.file)).size, 800000);
+  assert.equal((await (await start()).stats()).protectedBytes, 0);
 });
 test('不删除运行文件、未知文件、链接或越界目标，拒绝非法限额', async (t) => {
   const { root, create, start } = await setup(t);
