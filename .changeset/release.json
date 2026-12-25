@@ -1,9 +1,9 @@
 {
-  "source": "e8f014ac5a37af681fccd43dd2e11f84b785e22c",
+  "source": "0bf01ff7082c9f834ea77ff5443a041d7848aa0a",
   "name": "ok-orca-wecom-bridge",
-  "oldVersion": "0.7.3",
-  "newVersion": "0.7.4",
+  "oldVersion": "0.7.4",
+  "newVersion": "0.8.0",
   "changesets": [
-    "retain-inline-dispatches"
+    "group-notifications"
   ]
 }
