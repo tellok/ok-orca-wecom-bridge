@@ -28813,22 +28813,27 @@ function route(bot, account, b) {
     title: group ? groupTitle(name, target) : "\u4F01\u4E1A\u5FAE\u4FE1-" + name + "-" + target.slice(0, 8)
   };
 }
+var MissingChat = class extends Error {
+};
+async function launchRoom(bot, call = cli) {
+  const { outcome, worktreeId } = await call(
+    "agent",
+    "launch",
+    "--agent",
+    bot.agent,
+    "--surface",
+    "chat",
+    "--worktree",
+    bot.workspace
+  );
+  if (worktreeId !== bot.workspace || outcome.kind !== "structured" || !outcome.sessionId) throw Error("\u5DE5\u4F5C\u533A\u9519\u8BEF");
+  return outcome.sessionId;
+}
 async function ensureRoom(bot, r, call = cli, previousTitle) {
-  if (!r.id) {
-    const { outcome, worktreeId } = await call(
-      "agent",
-      "launch",
-      "--agent",
-      bot.agent,
-      "--surface",
-      "chat",
-      "--worktree",
-      bot.workspace
-    );
-    if (worktreeId !== bot.workspace || outcome.kind !== "structured" || !outcome.sessionId) throw Error("\u5DE5\u4F5C\u533A\u9519\u8BEF");
-    r.id = outcome.sessionId;
-  }
+  if (!r.id) r.id = await launchRoom(bot, call);
   const { chats } = await call("bot", "chats", "--bot", bot.id, "--all");
+  if (Array.isArray(chats) && chats.length > 0 && chats.every((c) => typeof c?.id === "string" && c.id && c.id !== r.id))
+    throw new MissingChat("\u539F\u4F1A\u8BDD\u4E0D\u5728\u5217\u8868\u4E2D");
   const chat = chats.find((c) => c.id === r.id && !c.home && !c.closed);
   if (!chat) throw Error("\u539F\u4F1A\u8BDD\u4E0D\u53EF\u7528\uFF0C\u8BF7\u6062\u590D\u4F1A\u8BDD");
   if (previousTitle && chat.title && chat.title !== previousTitle && chat.title !== r.title) {
@@ -29300,6 +29305,18 @@ async function correlateMail(rows, session, db) {
     });
   }
 }
+async function deletedChat(id, db = join6(homedir4(), "Library/Application Support/orca/agent-session-domain.db")) {
+  if (typeof id !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) throw Error("\u65E0\u6548\u4F1A\u8BDD");
+  const sql = `SELECT EXISTS (
+    SELECT 1 FROM agent_session_store_meta
+    WHERE key='chat.deleted:${id}' AND json_extract(value,'$.chatId')='${id}'
+      AND json_type(value,'$.sessionIds')='array'
+      AND EXISTS (SELECT 1 FROM json_each(agent_session_store_meta.value,'$.sessionIds') WHERE value='${id}')
+      AND NOT EXISTS (SELECT 1 FROM agent_session_records WHERE session_id='${id}')
+  )`;
+  const { stdout } = await run3("/usr/bin/sqlite3", ["-readonly", "-cmd", ".timeout 2000", db, sql], { timeout: 4e3 });
+  return stdout.trim() === "1";
+}
 
 // src/history.mjs
 async function history(id, after, jobs, call = cli, fallback = journal, report = () => {
@@ -29434,13 +29451,15 @@ function bridge({
   log = () => {
   },
   ensure = ensureRoom,
+  isDeleted = deletedChat,
+  launch = launchRoom,
   send = sendNow,
   read = deliveryHistory,
   prepare = prompt,
   files = images,
   alive = () => true
 }) {
-  const locks = /* @__PURE__ */ new Map(), active = /* @__PURE__ */ new Map(), polling = /* @__PURE__ */ new Set(), errors = /* @__PURE__ */ new Map();
+  const locks = /* @__PURE__ */ new Map(), active = /* @__PURE__ */ new Map(), polling = /* @__PURE__ */ new Map(), errors = /* @__PURE__ */ new Map();
   const prefix = "room-" + hash(bot.id, account) + "-";
   function serial(key2, fn) {
     const next = (locks.get(key2) || Promise.resolve()).catch(() => {
@@ -29503,6 +29522,36 @@ function bridge({
         }
       }
   }
+  async function recreate(old, trace) {
+    const { key: key2, target, title, alias, seen } = old;
+    let confirmed;
+    try {
+      confirmed = await isDeleted(old.id);
+    } catch (error) {
+      log("warn", "session.deletion_check_failed", trace);
+      throw error;
+    }
+    if (confirmed !== true || !alive()) {
+      log("warn", "session.missing_unconfirmed", trace);
+      throw Error("\u65E0\u6CD5\u786E\u8BA4\u539F\u4F1A\u8BDD\u5DF2\u5220\u9664");
+    }
+    const pending = old.jobs.length, outputs2 = old.outbox?.length || 0;
+    log("info", "session.deleted_confirmed", { ...trace, pending, outputs: outputs2 });
+    if (pending || outputs2) await storage.set("retired-" + hash(key2, old.id), JSON.parse(JSON.stringify(old)));
+    const next = { key: key2, target, title, alias, group: true, seen, jobs: [], sent: [], rebuilding: true };
+    await save(next);
+    active.delete(key2);
+    const tokens = [...old.jobs, ...old.outbox || []].map((x) => x.token);
+    await cleanup(next, tokens);
+    if (!alive()) throw Error("\u5DF2\u65AD\u5F00");
+    const id = await launch(bot);
+    if (!id || id === old.id) throw Error("\u65E0\u6548\u7684\u65B0\u4F1A\u8BDD");
+    next.id = id;
+    delete next.rebuilding;
+    await save(next);
+    log("info", "session.recreated", trace);
+    return next;
+  }
   async function receive(b) {
     const trace = { message: b.msgid, token: randomUUID2() };
     log("info", "input.received", {
@@ -29518,11 +29567,12 @@ function bridge({
     trace.room = key2;
     const mid = hash(b.msgid);
     const start = Date.now();
+    while (polling.has(key2)) await polling.get(key2);
     return serial(key2, async () => {
-      const r = active.get(key2) || await storage.get(prefix + key2) || { ...info, jobs: [], seen: [], sent: [] };
+      let r = active.get(key2) || await storage.get(prefix + key2) || { ...info, jobs: [], seen: [], sent: [] };
       if (r.seen.includes(mid)) return log("debug", "input.duplicate", trace);
       errors.delete(key2);
-      if (!r.alias && (b.chatname || b.chat_name)) r.title = info.title;
+      const priorTitle = r.title;
       const deckKey = "ack-" + key2;
       if (!decks.has(key2)) {
         try {
@@ -29553,7 +29603,23 @@ function bridge({
         const text = await prepare(ws, b, job.token, { cache, log });
         stage = "session";
         log("debug", "session.ensure", { ...trace, existing: !!r.id });
-        await ensure(bot, r);
+        if (r.rebuilding) {
+          log("warn", "session.recreate_uncertain", trace);
+          throw Error("\u8BF7\u6838\u5B9E\u4E0A\u6B21\u521B\u5EFA\u4F1A\u8BDD\u7684\u7ED3\u679C");
+        }
+        const bound = r.id;
+        if (!r.alias && (b.chatname || b.chat_name)) r.title = info.title;
+        try {
+          await ensure(bot, r);
+        } catch (error) {
+          if (!(error instanceof MissingChat) || !bound || bound !== r.id || !r.group || b.chattype !== "group" || r.target !== info.target || r.key !== key2)
+            throw error;
+          r.title = priorTitle;
+          stage = "recreate";
+          r = await recreate(r, trace);
+          stage = "rename";
+          await ensure(bot, r);
+        }
         if (!alive()) throw Error("\u5DF2\u65AD\u5F00");
         r.group = b.chattype === "group";
         r.jobs.push(job);
@@ -29671,7 +29737,7 @@ function bridge({
     if (!r || !alive()) return null;
     return serial(r.key, async () => {
       const job = r.jobs.find((j) => j.token === token);
-      if (!job || !alive()) return null;
+      if (active.get(r.key) !== r || !job || !alive()) return null;
       const time = Date.now();
       let batch;
       if (["text", "progress"].includes(kind) && typeof text === "string" && text.trim() && text.length <= 12e3) {
@@ -29704,7 +29770,8 @@ function bridge({
   async function tick(r) {
     if (polling.has(r.key) || !alive() || r.retry > Date.now() || locks.has(r.key) || !r.jobs.length && !r.outbox?.some(ready))
       return;
-    polling.add(r.key);
+    const pending = Promise.withResolvers();
+    polling.set(r.key, pending.promise);
     let stage = "flush";
     try {
       const jobs = [...r.jobs];
@@ -29882,6 +29949,7 @@ function bridge({
       });
     } finally {
       polling.delete(r.key);
+      pending.resolve();
     }
   }
   async function groups() {

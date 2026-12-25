@@ -1,7 +1,18 @@
 import { draw } from './openers.mjs';
 import { deliveryHistory } from './history.mjs';
 import { randomUUID } from 'node:crypto';
-import { hash, groupTitle, migratedRoom, ensureRoom, sendNow, route, outputs } from './session.mjs';
+import { deletedChat } from './journal.mjs';
+import {
+  MissingChat,
+  launchRoom,
+  hash,
+  groupTitle,
+  migratedRoom,
+  ensureRoom,
+  sendNow,
+  route,
+  outputs,
+} from './session.mjs';
 import { images, prompt, upload, attachment, checksum } from './media.mjs';
 export function split(text) {
   const result = [];
@@ -115,6 +126,8 @@ export function bridge({
   cache,
   log = () => {},
   ensure = ensureRoom,
+  isDeleted = deletedChat,
+  launch = launchRoom,
   send = sendNow,
   read = deliveryHistory,
   prepare = prompt,
@@ -123,7 +136,7 @@ export function bridge({
 }) {
   const locks = new Map(),
     active = new Map(),
-    polling = new Set(),
+    polling = new Map(),
     errors = new Map();
   const prefix = 'room-' + hash(bot.id, account) + '-';
   function serial(key, fn) {
@@ -187,6 +200,39 @@ export function bridge({
         }
       }
   }
+  async function recreate(old, trace) {
+    const { key, target, title, alias, seen } = old;
+    let confirmed;
+    try {
+      confirmed = await isDeleted(old.id);
+    } catch (error) {
+      log('warn', 'session.deletion_check_failed', trace);
+      throw error;
+    }
+    if (confirmed !== true || !alive()) {
+      log('warn', 'session.missing_unconfirmed', trace);
+      throw Error('无法确认原会话已删除');
+    }
+    const pending = old.jobs.length,
+      outputs = old.outbox?.length || 0;
+    log('info', 'session.deleted_confirmed', { ...trace, pending, outputs });
+    // Never resume old dispatches or replay uncertain deliveries into a new chat.
+    if (pending || outputs) await storage.set('retired-' + hash(key, old.id), JSON.parse(JSON.stringify(old)));
+    const next = { key, target, title, alias, group: true, seen, jobs: [], sent: [], rebuilding: true };
+    await save(next);
+    active.delete(key);
+    const tokens = [...old.jobs, ...(old.outbox || [])].map((x) => x.token);
+    await cleanup(next, tokens);
+    if (!alive()) throw Error('已断开');
+    const id = await launch(bot);
+    if (!id || id === old.id) throw Error('无效的新会话');
+    next.id = id;
+    delete next.rebuilding;
+    // Persist before rename or submission, even if the CLI fails on the next call.
+    await save(next);
+    log('info', 'session.recreated', trace);
+    return next;
+  }
   async function receive(b) {
     const trace = { message: b.msgid, token: randomUUID() };
     log('info', 'input.received', {
@@ -202,11 +248,13 @@ export function bridge({
     trace.room = key;
     const mid = hash(b.msgid);
     const start = Date.now();
+    // Wait outside the lock: a running poll needs the same lock to commit.
+    while (polling.has(key)) await polling.get(key);
     return serial(key, async () => {
-      const r = active.get(key) || (await storage.get(prefix + key)) || { ...info, jobs: [], seen: [], sent: [] };
+      let r = active.get(key) || (await storage.get(prefix + key)) || { ...info, jobs: [], seen: [], sent: [] };
       if (r.seen.includes(mid)) return log('debug', 'input.duplicate', trace);
       errors.delete(key);
-      if (!r.alias && (b.chatname || b.chat_name)) r.title = info.title;
+      const priorTitle = r.title;
       const deckKey = 'ack-' + key;
       if (!decks.has(key)) {
         try {
@@ -237,7 +285,31 @@ export function bridge({
         const text = await prepare(ws, b, job.token, { cache, log });
         stage = 'session';
         log('debug', 'session.ensure', { ...trace, existing: !!r.id });
-        await ensure(bot, r);
+        if (r.rebuilding) {
+          log('warn', 'session.recreate_uncertain', trace);
+          throw Error('请核实上次创建会话的结果');
+        }
+        const bound = r.id;
+        if (!r.alias && (b.chatname || b.chat_name)) r.title = info.title;
+        try {
+          await ensure(bot, r);
+        } catch (error) {
+          if (
+            !(error instanceof MissingChat) ||
+            !bound ||
+            bound !== r.id ||
+            !r.group ||
+            b.chattype !== 'group' ||
+            r.target !== info.target ||
+            r.key !== key
+          )
+            throw error;
+          r.title = priorTitle;
+          stage = 'recreate';
+          r = await recreate(r, trace);
+          stage = 'rename';
+          await ensure(bot, r);
+        }
         if (!alive()) throw Error('已断开');
         r.group = b.chattype === 'group';
         r.jobs.push(job);
@@ -359,7 +431,7 @@ export function bridge({
     if (!r || !alive()) return null;
     return serial(r.key, async () => {
       const job = r.jobs.find((j) => j.token === token);
-      if (!job || !alive()) return null;
+      if (active.get(r.key) !== r || !job || !alive()) return null;
       const time = Date.now();
       let batch;
       if (['text', 'progress'].includes(kind) && typeof text === 'string' && text.trim() && text.length <= 12000) {
@@ -398,7 +470,8 @@ export function bridge({
       (!r.jobs.length && !r.outbox?.some(ready))
     )
       return;
-    polling.add(r.key);
+    const pending = Promise.withResolvers();
+    polling.set(r.key, pending.promise);
     let stage = 'flush';
     try {
       const jobs = [...r.jobs];
@@ -587,6 +660,7 @@ export function bridge({
       await save(r).catch(() => {});
     } finally {
       polling.delete(r.key);
+      pending.resolve();
     }
   }
   async function groups() {

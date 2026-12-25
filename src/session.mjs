@@ -61,22 +61,30 @@ export function route(bot, account, b) {
     title: group ? groupTitle(name, target) : '企业微信-' + name + '-' + target.slice(0, 8),
   };
 }
+export class MissingChat extends Error {}
+export async function launchRoom(bot, call = cli) {
+  const { outcome, worktreeId } = await call(
+    'agent',
+    'launch',
+    '--agent',
+    bot.agent,
+    '--surface',
+    'chat',
+    '--worktree',
+    bot.workspace,
+  );
+  if (worktreeId !== bot.workspace || outcome.kind !== 'structured' || !outcome.sessionId) throw Error('工作区错误');
+  return outcome.sessionId;
+}
 export async function ensureRoom(bot, r, call = cli, previousTitle) {
-  if (!r.id) {
-    const { outcome, worktreeId } = await call(
-      'agent',
-      'launch',
-      '--agent',
-      bot.agent,
-      '--surface',
-      'chat',
-      '--worktree',
-      bot.workspace,
-    );
-    if (worktreeId !== bot.workspace || outcome.kind !== 'structured' || !outcome.sessionId) throw Error('工作区错误');
-    r.id = outcome.sessionId;
-  }
+  if (!r.id) r.id = await launchRoom(bot, call);
   const { chats } = await call('bot', 'chats', '--bot', bot.id, '--all');
+  if (
+    Array.isArray(chats) &&
+    chats.length > 0 &&
+    chats.every((c) => typeof c?.id === 'string' && c.id && c.id !== r.id)
+  )
+    throw new MissingChat('原会话不在列表中');
   const chat = chats.find((c) => c.id === r.id && !c.home && !c.closed);
   if (!chat) throw Error('原会话不可用，请恢复会话');
   // Preserve names edited directly in Orca between plugin runs.
