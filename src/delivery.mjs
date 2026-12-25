@@ -292,21 +292,42 @@ export function bridge({
             batch.push({ id: hash(key, count, i), token: row.token, text, time: Date.now() });
         }
       }
+      // A missing output directory must not abort an entire room's text batch.
+      let scanError;
       for (const job of settled) {
-        for (const name of await files(job.token)) {
-          const id = job.token + name;
-          if (!r.sent.includes(id) && !r.outbox?.some((item) => item.id === id))
-            batch.push({
-              id,
-              kind: 'image',
-              token: job.token,
-              name,
-              time: Date.now(),
-              digest: checksum(await attachment(job.token, name, 'image')),
-            });
+        let names;
+        try {
+          names = await files(job.token);
+        } catch (error) {
+          const missing = error?.code === 'ENOENT';
+          log('warn', missing ? 'attachments.missing' : 'attachments.scan_failed', { room: r.key, token: job.token });
+          if (!missing) scanError = error || Error('附件扫描失败');
+          continue;
+        }
+        for (const name of names) {
+          try {
+            const id = job.token + name;
+            if (!r.sent.includes(id) && !r.outbox?.some((item) => item.id === id))
+              batch.push({
+                id,
+                kind: 'image',
+                token: job.token,
+                name,
+                time: Date.now(),
+                digest: checksum(await attachment(job.token, name, 'image')),
+              });
+          } catch (error) {
+            log('warn', 'attachments.check_failed', { room: r.key, token: job.token });
+            scanError = error || Error('附件校验失败');
+          }
         }
       }
-      if (finished && !waiting.has(last.token) && (last.state !== 'completed' || (!r.sent.length && !batch.length)))
+      if (
+        !scanError &&
+        finished &&
+        !waiting.has(last.token) &&
+        (last.state !== 'completed' || (!r.sent.length && !batch.length))
+      )
         batch.push({
           id: 'notice-' + last.token,
           text: '本轮已结束，未能正常完成回复，请检查 Orca。',
@@ -318,6 +339,10 @@ export function bridge({
       });
       stage = 'send';
       await drain(r);
+      if (scanError) {
+        stage = 'attachments';
+        throw scanError;
+      }
       stage = 'finish';
       if (!finished) {
         if (Date.now() - jobs[0].start > 60000 && !last) {

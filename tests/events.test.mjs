@@ -302,3 +302,45 @@ test('图片回执不明时不重读已变更的图片，文字照发且核实�
   await r.resolve(r.unknown()[0].value, true);
   assert.deepEqual(released, [token]);
 });
+
+test('重启后真实成品目录缺失仍交付文字并清理任务', async () => {
+  const h = harness(),
+    logs = [];
+  const start = () => h.start({ files: undefined, log: (_, event) => logs.push(event) });
+  await start().receive(b);
+  h.finish();
+  const r = start();
+  await r.restore();
+  await r.poll();
+  await r.poll();
+  assert.ok(logs.includes('attachments.missing'));
+  assert.deepEqual(h.sent, [['room', '完成']]);
+  assert.deepEqual(r.status(), []);
+});
+
+test('目录扫描和文件校验依次失败时先交付文字，恢复后不重发', async () => {
+  const h = harness(),
+    logs = [];
+  let step = 0;
+  const start = () =>
+    h.start({
+      files: async () => {
+        if (++step === 1) throw Object.assign(Error('private'), { code: 'EACCES' });
+        return step === 2 ? ['unavailable.png'] : [];
+      },
+      log: (_, event) => logs.push(event),
+    });
+  let r = start();
+  await r.receive(b);
+  h.finish();
+  for (const event of ['attachments.scan_failed', 'attachments.check_failed']) {
+    await r.poll();
+    assert.ok(logs.includes(event));
+    assert.deepEqual(h.sent, [['room', '完成']]);
+    r = start();
+    await r.restore();
+  }
+  await r.poll();
+  assert.deepEqual(h.sent, [['room', '完成']]);
+  assert.deepEqual(r.status(), []);
+});
