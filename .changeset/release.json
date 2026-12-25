@@ -1,9 +1,9 @@
 {
-  "source": "0641e839e9864aaa39aab1fab4141c7d393c9d27",
+  "source": "e8dae4ac06393922454decd62c36c981d9338e2b",
   "name": "ok-orca-wecom-bridge",
-  "oldVersion": "0.7.1",
-  "newVersion": "0.7.2",
+  "oldVersion": "0.7.2",
+  "newVersion": "0.7.3",
   "changesets": [
-    "group-titles"
+    "recreate-deleted-group"
   ]
 }
