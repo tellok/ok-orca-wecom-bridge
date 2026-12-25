@@ -1,9 +1,10 @@
 {
-  "source": "0c33d4a38483be867c78778c94c8f6ca3be3f515",
+  "source": "f8fa7eadb8fa7d46961139a1b112b469c37cd735",
   "name": "ok-orca-wecom-bridge",
-  "oldVersion": "0.6.4",
-  "newVersion": "0.6.5",
+  "oldVersion": "0.6.5",
+  "newVersion": "0.7.0",
   "changesets": [
-    "isolate-attachment-scan"
+    "label-recovered-replies",
+    "scope-recovery-by-dispatch"
   ]
 }
