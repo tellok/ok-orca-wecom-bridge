@@ -38,8 +38,8 @@ export async function diagnostics(orca) {
     if (levels.indexOf(severity) < levels.indexOf(level) || severity === 'off') return;
     try {
       const entry = { level: severity, event };
-      for (const field of ['room', 'taskId', 'message', 'request', 'host']) {
-        if (typeof fields[field] === 'string') entry[field === 'taskId' ? 'trace' : field] = digest(fields[field]);
+      for (const field of ['room', 'trace', 'message', 'request', 'host']) {
+        if (typeof fields[field] === 'string') entry[field] = digest(fields[field]);
       }
       for (const field of [
         'status',

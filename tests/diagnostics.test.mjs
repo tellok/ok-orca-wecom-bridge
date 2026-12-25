@@ -29,6 +29,7 @@ function host() {
       },
     },
     storage: {
+      keys: () => data.keys(),
       delete: (k) => data.delete(k),
       get: (k) => structuredClone(data.get(k)),
       set: (k, v) => data.set(k, structuredClone(v)),
@@ -124,7 +125,7 @@ test('连续输入即时转交、去重与回执不明可脱敏追踪', async ()
         return accepted(id, 'u' + calls.length);
       }),
     read: async () => [
-      { id: 'orca:u1', role: 'user', text: calls[0][4], ordinal: 1 },
+      { kind: 'message', id: 'orca:u1', role: 'user', text: calls[0][4], ordinal: 1 },
       { id: 't', kind: 'turn', opener: 'orca:u1', state: 'completed', ordinal: 2 },
       { kind: 'message', id: 'm', parent: 't', role: 'assistant', text: 'private-reply', ordinal: 3 },
     ],
@@ -153,7 +154,7 @@ test('连续输入即时转交、去重与回执不明可脱敏追踪', async ()
   );
   assert.notEqual(submitted[0].trace, submitted[1].trace);
   assert.equal(events('history.matched').length, 1);
-  assert.equal(events('outbox.unknown')[0].trace, submitted[0].trace);
+  assert.equal(events('outbox.unknown')[0].trace, events('notify.final')[0].trace);
   assert.equal(events('outbox.unknown').length, 1);
   const log = JSON.stringify(h.lines);
   assert.doesNotMatch(log, /private|ack timeout/);

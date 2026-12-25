@@ -9,7 +9,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { bridge } from '../src/delivery.mjs';
 import { installMcp, listen } from '../src/ipc.mjs';
 import { folder } from '../src/media.mjs';
-import { outputs } from '../src/session.mjs';
+import { messages } from '../src/notifications.mjs';
 const user = { kind: 'message', role: 'user', text: '[wecom:one] hello' };
 const msg = { kind: 'message', role: 'assistant', text: '完成' };
 function harness() {
@@ -74,7 +74,7 @@ test('事件只唤醒目标会话，失败不重发', async () => {
   h.fail('rejected');
   await a.event({ sessionId: 's' });
   const record = [...h.data.values()][0];
-  assert.deepEqual(record.outbox, []);
+  assert.equal(record.forwarded.length, 1);
   const restored = h.start();
   h.fail(false);
   await restored.restore();
@@ -130,81 +130,26 @@ test('真实 stdio 握手和本机套接字，四种工具、拒绝令牌、群�
   ]) {
     const res = await call(kind, args);
     assert.equal(res.structuredContent?.status, 'pending', JSON.stringify(res));
-    assert.deepEqual(Object.keys(res.structuredContent).sort(), ['id', 'status']);
+    assert.deepEqual(Object.keys(res.structuredContent).sort(), ['acceptedAt', 'status']);
   }
   assert.deepEqual(h.sent, []);
-});
-test('文字回执超时不阻塞图片且重启不重投', async (t) => {
-  const h = harness(),
-    logs = [];
-  const r = h.start({ files: undefined, log: (_, ev) => logs.push(ev) });
-  await r.receive(b);
-  const out = folder(h.token());
-  await mkdir(out, { recursive: true });
-  t.after(() => rm(dirname(out), { recursive: true, force: true }));
-  await writeFile(join(out, 'ok.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
-  h.finish();
-  h.fail('ack timeout');
-  await r.poll();
-  assert.ok(logs.includes('outbox.unknown'));
-  h.fail(false);
-  const next = h.start();
-  await next.restore();
-  await next.poll();
-  assert.deepEqual(h.sent, [['room', 'image']]);
 });
 test('只过滤独立的 Viewed image 占位文字', () => {
   const rows = [
     { ...user, id: 'orca:u', ordinal: 1 },
     { kind: 'turn', opener: 'orca:u', id: 't', ordinal: 2, state: 'completed' },
-    ...['Viewed image', '说明 Viewed image', '结论'].map((text, i) => ({ ...msg, text, parent: 't', ordinal: 3 + i })),
+    ...['Viewed image', '说明 Viewed image', '结论'].map((text, i) => ({
+      ...msg,
+      id: String(i),
+      text,
+      parent: 't',
+      ordinal: 3 + i,
+    })),
   ];
   assert.deepEqual(
-    outputs(rows, [['orca:u', 'one']]).result.map((x) => x.text),
+    messages({ inputs: ['orca:u'] }, rows).map((x) => x.text),
     ['说明 Viewed image', '结论'],
   );
-});
-
-test('重启后真实成品目录缺失仍交付文字并清理任务', async () => {
-  const h = harness(),
-    logs = [];
-  const start = () => h.start({ files: undefined, log: (_, event) => logs.push(event) });
-  await start().receive(b);
-  h.finish();
-  const r = start();
-  await r.restore();
-  await r.poll();
-  await r.poll();
-  assert.ok(logs.includes('attachments.missing'));
-  assert.deepEqual(h.sent, [['room', '完成']]);
-  assert.deepEqual(r.status(), []);
-});
-
-test('目录扫描和文件校验依次失败时先交付文字，恢复后不重发', async () => {
-  const h = harness(),
-    logs = [];
-  let step = 0;
-  const start = () =>
-    h.start({
-      files: async () => {
-        if (++step === 1) throw Object.assign(Error('private'), { code: 'EACCES' });
-        return step === 2 ? ['unavailable.png'] : [];
-      },
-      log: (_, event) => logs.push(event),
-    });
-  let r = start();
-  await r.receive(b);
-  h.finish();
-  for (const event of ['attachments.scan_failed', 'attachments.check_failed']) {
-    await r.poll();
-    assert.ok(logs.includes(event));
-    assert.deepEqual(h.sent, [['room', '完成']]);
-    r = start();
-    await r.restore();
-  }
-  await r.poll();
-  assert.deepEqual(h.sent, [['room', '完成']]);
-  assert.deepEqual(r.status(), []);
 });
 
 test('拒绝缺失、跨会话和空操作回执，不按正文猜测来源', async () => {
@@ -214,83 +159,11 @@ test('拒绝缺失、跨会话和空操作回执，不按正文猜测来源', as
     await assert.rejects(r.receive(b));
     h.finish();
     await r.poll();
-    assert.equal(h.reads(), 0);
+    assert.equal(h.sent.length, 1);
+    assert.doesNotMatch(h.sent[0][1], /完成/);
     assert.deepEqual(
       r.status().filter((x) => x.includes('处理中')),
       [],
     );
   }
-});
-test('旧队列和未确认输入升级只保留绑定及通知开关', async () => {
-  const h = harness(),
-    logs = [];
-  await h.start().receive(b);
-  const room = [...h.data.values()][0];
-  delete room.deliveryVersion;
-  room.automation = { flags: { enabled: true } };
-  room.outbox = [{ inFlight: true, text: '旧消息' }, { unknown: true, text: '不明' }, { text: '积压' }];
-  const next = h.start({ log: (_, event) => logs.push(event) });
-  await next.restore();
-  await next.poll();
-  const fresh = [...h.data.values()][0];
-  assert.deepEqual(fresh.jobs, []);
-  assert.deepEqual(fresh.outbox, []);
-  assert.equal(fresh.id, room.id);
-  assert.deepEqual(fresh.automation, room.automation);
-  assert.deepEqual(h.sent, []);
-  assert.ok(logs.includes('room.legacy_discarded'));
-});
-test('手工伪造正文、同轮手工插入及其他会话的输入均不触发自动回传', () => {
-  const rows = [
-    { ...user, id: 'manual' },
-    { kind: 'turn', id: 'm', opener: 'manual', state: 'completed' },
-    { ...msg, parent: 'm' },
-    { ...user, id: 'orca:u' },
-    { kind: 'turn', id: 't', opener: 'orca:u', state: 'completed' },
-    { ...user, id: 'extra', parent: 't' },
-    { ...msg, parent: 't' },
-  ];
-  assert.deepEqual(outputs(rows, [['orca:u', 'job']]).result, []);
-});
-
-test('长消息首包超时后只发送剩余部分，网络调用前的磁盘快照重启不重复', async () => {
-  const h = harness(),
-    attempts = [];
-  let snapshot;
-  const r = h.start({
-    read: async () => [
-      { role: 'user', id: 'orca:u' },
-      { kind: 'turn', opener: 'orca:u', id: 't', state: 'completed' },
-      { ...msg, parent: 't', id: 'answer', text: '中'.repeat(6000) + '尾' },
-    ],
-    ws: {
-      sendMessage: async (_, body) => {
-        attempts.push(body.markdown.content);
-        if (!snapshot) {
-          snapshot = structuredClone(h.data);
-          throw Error('ack timeout');
-        }
-      },
-    },
-  });
-  await r.receive(b);
-  await r.poll();
-  assert.deepEqual(attempts, ['中'.repeat(6000), '尾']);
-  h.data.clear();
-  for (const [k, v] of snapshot) h.data.set(k, v);
-  const next = h.start();
-  await next.restore();
-  await next.poll();
-  assert.deepEqual(h.sent, [['room', '尾']]);
-});
-test('断电留下无回执输入不能在重启后关联同文手动输入', async () => {
-  const h = harness();
-  await h.start().receive(b);
-  delete [...h.data.values()][0].jobs[0].input;
-  h.finish();
-  const next = h.start();
-  await next.restore();
-  await next.poll();
-  assert.deepEqual(h.sent, []);
-  assert.deepEqual(next.status(), []);
 });

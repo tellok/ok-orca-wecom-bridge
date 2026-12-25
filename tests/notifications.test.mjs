@@ -1,481 +1,485 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { join, dirname } from 'node:path';
-import { mkdir, mkdtemp, rm, writeFile, symlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
+import { mkdtemp, rm, mkdir, writeFile, symlink } from 'node:fs/promises';
+import { join, dirname } from 'node:path';
+import { tmpdir } from 'node:os';
 import { bridge } from '../src/delivery.mjs';
+import { route, hash } from '../src/session.mjs';
+import { journal } from '../src/journal.mjs';
+import { defaults } from '../src/notifications.mjs';
 import { folder } from '../src/media.mjs';
-import { hash, route, outputs } from '../src/session.mjs';
-import { collect, defaults, proof, scheduled } from '../src/notifications.mjs';
-
+import { png } from './image-fixture.mjs';
+const enabled = { ...defaults, enabled: true };
 async function setup(t) {
-  const tmp = await mkdtemp(join(tmpdir(), 'wecom-notify-')),
-    path = join(tmp, 'journal.db');
-  const db = new DatabaseSync(path);
+  const tmp = await mkdtemp(join(tmpdir(), 'orca-relay-')),
+    path = join(tmp, 'test.sqlite'),
+    db = new DatabaseSync(path);
   db.exec(
-    'CREATE TABLE journal_items(session_id, ordinal, item_id, turn_item_id, root, hidden, subagent_row, kind, message_role, lifecycle_state, payload_json)',
+    'create table journal_items(session_id,ordinal,item_id,turn_item_id,opener_item_id,root,hidden,subagent_row,kind,message_role,lifecycle_state,payload_json)',
   );
   const bot = { id: randomUUID() },
-    account = 'acct',
+    account = 'a',
     store = new Map(),
     sent = [],
     logs = [],
-    rows = [];
-  const rooms = ['A', 'B'].map((target) => ({
-    ...route(bot, account, { chattype: 'group', chatid: target, msgid: 'x', from: { userid: 'u' } }),
-    group: true,
-    id: randomUUID(),
-    jobs: [],
-    seen: [],
-    sent: [],
-  }));
+    files = [];
   const key = (r) => 'room-' + hash(bot.id, account) + '-' + r.key;
+  const rooms = ['A', 'B'].map((target) => ({
+    ...route(bot, account, { chattype: 'group', msgid: 'x', from: { userid: 'f' }, chatid: target }),
+    id: randomUUID(),
+    group: true,
+    deliveryVersion: 2,
+    inputs: ['orca:in'],
+    seen: [],
+    forwarded: [],
+    since: Date.now() - 5000,
+  }));
   for (const r of rooms) store.set(key(r), r);
   const storage = {
     keys: () => store.keys(),
-    set: (k, v) => store.set(k, structuredClone(v)),
     get: (k) => structuredClone(store.get(k)),
+    set: (k, v) => store.set(k, structuredClone(v)),
     delete: (k) => store.delete(k),
   };
-  const files = [];
-  t.after(async () => {
-    db.close();
-    await rm(tmp, { recursive: true });
-    for (const id of files) await rm(dirname(folder(id)), { recursive: true, force: true });
-  });
   const start = (overrides = {}) =>
     bridge({
       bot,
       account,
       storage,
-      log: (_, event) => logs.push(event),
+      read: (id, since, cursor) => journal(id, since, cursor, path),
+      log: (_, ev) => logs.push(ev),
       ws: {
-        sendMessage: async (target, msg) => sent.push([target, msg.markdown.content]),
+        sendMessage: async (target, b) => sent.push([target, b.markdown.content]),
         uploadMedia: async (buf) => ({ media_id: buf.at(-1) }),
-        sendMediaMessage: async (...args) => sent.push(args),
+        sendMediaMessage: async (...a) => sent.push(a),
       },
-      verify: (p, ids) => proof(p, ids, path),
-      collectRuns: (r) =>
-        collect(
-          r,
-          (id, s) => scheduled(id, s, path),
-          async () => rows,
-        ),
       ...overrides,
     });
-  let index = 0;
-  const record = (room, body, opts = {}) =>
-    db
-      .prepare('INSERT INTO journal_items VALUES(?,?,?,?,?,?,?,?,?,?,?)')
-      .run(
-        room.id,
-        ++index,
-        opts.id || 'opener',
-        opts.parent || 'parent',
-        1,
-        0,
-        opts.child || 0,
-        opts.kind || (body.origin ? 'message' : 'tool-call'),
-        'user',
-        opts.state || 'completed',
-        JSON.stringify({ body, observedAt: opts.time ?? Date.now() }),
-      );
-  const schedule = (room, opts = {}) =>
-    record(
+  let n = 0;
+  const put = (room, kind, body = {}, opts = {}) => {
+    db.prepare('INSERT INTO journal_items VALUES(?,?,?,?,?,?,?,?,?,?,?,?)').run(
+      room.id,
+      ++n,
+      opts.id || randomUUID(),
+      opts.parent || null,
+      opts.opener || null,
+      1,
+      opts.hidden || 0,
+      opts.child || 0,
+      kind,
+      opts.role || null,
+      opts.state || 'completed',
+      JSON.stringify({ body, observedAt: opts.at ?? Date.now() }),
+    );
+  };
+  const call = (room, callId, input = { kind: 'text', text: '公开' }, opts = {}) => {
+    const { kind, ...args } = input;
+    put(
       room,
+      'tool-call',
+      {
+        callId,
+        mcpIdentity: { server: opts.server || 'wecom-bridge', tool: 'wecom_send_' + kind },
+        input: args,
+        output: { head: JSON.stringify(opts.receipt || { status: 'pending', acceptedAt: Date.now() }) },
+      },
+      { parent: 'turn', ...opts },
+    );
+  };
+  const turn = (r, opener = 'orca:in', parent = 'turn', origin = {}, state = 'completed') => {
+    put(r, 'message', origin, { role: 'user', id: opener });
+    put(r, 'turn', {}, { id: parent, opener, state });
+  };
+  const say = (r, text, parent = 'turn') =>
+    put(r, 'message', { blocks: [{ type: 'text', text }] }, { role: 'assistant', parent });
+  const schedule = (r, trigger = 'scheduled', state = 'completed') =>
+    turn(
+      r,
+      randomUUID(),
+      'auto',
       {
         origin: 'automation-run',
-        automationRun: {
-          trigger: opts.trigger || 'scheduled',
-          runId: randomUUID(),
-          automation: { id: randomUUID(), name: '巡检' },
-        },
+        automationRun: { trigger, runId: randomUUID(), automation: { id: randomUUID(), name: '巡检' } },
       },
-      opts,
+      state,
     );
-  const notify = (room, receipt, input, opts = {}) =>
-    record(
-      room,
-      {
-        mcpIdentity: { server: 'wecom-bridge', tool: 'wecom_send_' + input.kind },
-        input: input.text ? { text: input.text } : { name: input.name },
-        output: { head: JSON.stringify(receipt) },
-      },
-      opts,
-    );
-  const poll = async (router) => {
-    await router.scan();
-    await router.poll();
+  const dir = async (r) => {
+    const d = folder('notify/' + r.id);
+    files.push(dirname(d));
+    await mkdir(d, { recursive: true });
+    return d;
   };
-  return { record, start, rooms, store, logs, rows, sent, files, notify, schedule, poll, key };
+  t.after(async () => {
+    db.close();
+    for (const d of [...files, tmp]) await rm(d, { recursive: true, force: true });
+  });
+  return { start, rooms, put, call, turn, say, schedule, store, key, storage, sent, logs, dir, db };
 }
-const enabled = { ...defaults, enabled: true };
-const turn = (id, opener) => ({ kind: 'turn', id, opener, state: 'completed', outcome: 'success' });
-const message = (parent, text) => ({ kind: 'message', role: 'assistant', parent, text, id: randomUUID() });
-const text = { kind: 'text', text: '主动发群' };
-test('同文并发主动通知仅匹配调用群，重启和重复调用不重发', async (t) => {
-  const { start, rooms, sent, notify, poll, store, key } = await setup(t);
-  const r = start();
-  const [a, b] = await Promise.all([r.submit(text), r.submit(text)]);
-  await poll(r);
-  assert.deepEqual(sent, []);
-  notify(rooms[1], a, text);
-  await r.scan();
-  assert.equal(store.get(key(rooms[1])).outbox[0].text, text.text);
-  assert.equal(store.get(key(rooms[0])).outbox, undefined);
-  notify(rooms[0], b, text);
-  await r.scan();
+test('同一调用只发一次，不同调用同文同轮同毫秒均发，重启与并发轮询不重发', async (t) => {
+  const {
+      rooms: [a, b],
+      call,
+      start,
+      sent,
+    } = await setup(t),
+    r = start(),
+    receipt = await r.submit({ kind: 'text', text: '公开' });
+  assert.deepEqual(Object.keys(receipt).sort(), ['acceptedAt', 'status']);
+  for (const id of ['one', 'one', 'two']) call(a, id, undefined, { receipt });
+  call(b, 'one', undefined, { receipt });
+  await Promise.all([r.poll(), r.poll(), r.event({ sessionId: a.id })]);
   const next = start();
   await next.restore();
-  await poll(next);
-  notify(rooms[0], await next.submit(text), text);
-  await poll(next);
-  assert.deepEqual(sent.toSorted(), [
-    ['A', text.text],
-    ['B', text.text],
+  await next.poll();
+  assert.deepEqual(sent.sort(), [
+    ['A', '公开'],
+    ['A', '公开'],
+    ['B', '公开'],
   ]);
 });
-test('拒绝伪造参数、未绑定、子代理、失败、歧义及超时通知', async (t) => {
+test('拒绝缺失调用编号、伪造参数、其他服务、隐藏、子代理、失败及旧回执', async (t) => {
   const {
+    rooms: [a],
+    call,
     start,
-    rooms: [a, b],
     sent,
-    notify,
-    poll,
-    store,
     logs,
   } = await setup(t);
-  const r = start();
-  notify(a, await r.submit(text), { ...text, text: '替换' });
-  notify({ id: randomUUID() }, await r.submit(text), text);
-  notify(a, await r.submit(text), text, { child: 1 });
-  notify(a, await r.submit(text), text, { state: 'failed' });
-  const receipt = await r.submit(text);
-  notify(a, receipt, text);
-  notify(b, receipt, text);
-  await poll(r);
-  for (const [k, p] of store) if (k.startsWith('call-')) p.time -= 121000;
-  await poll(r);
-  assert.equal(logs.filter((x) => x === 'notify.expired').length, 5);
+  call(a, null);
+  call(a, 'bad', { kind: 'text', text: '隐私', chatid: 'B' });
+  for (const opts of [
+    { server: 'other' },
+    { hidden: 1 },
+    { child: 1 },
+    { state: 'failed' },
+    { receipt: { status: 'pending', id: 'legacy' } },
+  ])
+    call(a, randomUUID(), undefined, opts);
+  await start().poll();
   assert.deepEqual(sent, []);
+  assert.ok(logs.includes('call.rejected'));
 });
-test('主动图片和文件仅取调用会话成品，拒绝符号链接并冻结首发内容', async (t) => {
+test('唯一绑定校验拒绝一会话两群和未绑定记录', async (t) => {
   const {
-    start,
     rooms: [a, b],
-    sent,
-    notify,
-    poll,
-    files,
-  } = await setup(t);
-  const r = start();
-  for (const room of [a, b]) {
-    const id = 'notify/' + room.id;
-    files.push(id);
-    await mkdir(folder(id), { recursive: true });
-    await writeFile(join(folder(id), 'x.pdf'), room.target);
-    await writeFile(join(folder(id), 'x.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
-  }
-  await symlink('x.pdf', join(folder('notify/' + b.id), 'link.pdf'));
-  for (const [kind, name] of [
-    ['file', 'x.pdf'],
-    ['image', 'x.png'],
-    ['file', 'link.pdf'],
-  ]) {
-    const input = { kind, name },
-      receipt = await r.submit(input);
-    files.push(receipt.id);
-    notify(b, receipt, input);
-  }
-  await r.scan();
-  await writeFile(join(folder('notify/' + b.id), 'x.pdf'), 'changed');
-  await poll(r);
-  assert.deepEqual(sent, [
-    ['B', 'file', 66],
-    ['B', 'image', 10],
-  ]);
-});
-test('定时通知按群开关，排除历史、手动触发、手动对话及普通回复', async (t) => {
-  const {
+    call,
     start,
-    rooms: [a, b],
-    rows,
     sent,
-    poll,
-    schedule,
+    logs,
   } = await setup(t);
-  const r = start();
-  assert.equal((await r.settings(b.key)).flags.enabled, false);
-  await r.settings(a.key, enabled);
-  schedule(b);
-  schedule(a, { time: 1 });
-  schedule(a, { trigger: 'manual' });
-  rows.push(turn('t', 'opener'), message('t', '公开'), turn('private', 'manual'), message('private', '私人回复'));
-  await poll(r);
+  b.id = a.id;
+  call(a, 'one');
+  call({ id: randomUUID() }, 'two');
+  await start().poll();
   assert.deepEqual(sent, []);
-  schedule(a);
-  await poll(r);
-  await poll(r);
+  assert.ok(logs.includes('room.ambiguous'));
+});
+test('手动普通回复、混入手动指令和代理通知均私有，手动显式调用仍发送', async (t) => {
+  const {
+    rooms: [a],
+    turn,
+    say,
+    put,
+    call,
+    start,
+    sent,
+  } = await setup(t);
+  turn(a, 'manual', 'manual');
+  say(a, 'private', 'manual');
+  turn(a);
+  put(a, 'message', {}, { role: 'user', parent: 'turn' });
+  say(a, 'private');
+  turn(a, 'mail', 'after', { from: { kind: 'agent' } });
+  say(a, 'worker', 'after');
+  call(a, 'send', undefined, { parent: 'manual' });
+  await start().poll();
+  assert.deepEqual(sent, [['A', '公开']]);
+});
+test('显式同文调用分别发送，自动正文回显不重复', async (t) => {
+  const {
+    rooms: [a],
+    turn,
+    say,
+    call,
+    start,
+    sent,
+  } = await setup(t);
+  turn(a);
+  call(a, 'one');
+  call(a, 'two', { kind: 'progress', text: '公开' });
+  say(a, '公开');
+  await start().poll();
   assert.deepEqual(sent, [
-    ['A', '⏱ 巡检 已开始。'],
+    ['A', '公开'],
     ['A', '公开'],
   ]);
-  await r.settings(a.key, defaults);
-  schedule(a);
-  await poll(r);
-  assert.equal(sent.length, 2);
 });
-test('定时委派重启后只回传公开进度及核实的最终结果', async (t) => {
+test('不等轮次结束，进行中工具立即交付，独立委派回合不自动发', async (t) => {
   const {
-    start,
     rooms: [a],
-    rows,
+    turn,
+    say,
+    call,
+    start,
     sent,
-    poll,
-    schedule,
   } = await setup(t);
-  const r = start();
-  await r.settings(a.key, { ...enabled, start: false });
-  schedule(a);
-  const worker = { address: 'x', orcaSessionId: 'child' };
-  rows.push(
-    turn('root', 'opener'),
-    { kind: 'agent-start', parent: 'root', worker, dispatch: 'd' },
-    message('root', '检查中'),
-  );
-  await poll(r);
-  const next = start();
-  await next.restore();
-  await poll(next);
-  const payload = JSON.stringify({ dispatchId: 'd', outcome: 'succeeded' });
-  rows.push(
-    {
-      role: 'user',
-      id: 'mail',
-      text: payload,
-      origin: {
-        kind: 'agent',
-        senders: [{ relation: 'worker', party: worker }],
-        orchestration: { message: 'mail-notice', messages: [{ from: 'x', content: { payload: [0, payload.length] } }] },
-      },
-    },
-    turn('end', 'mail'),
-    message('end', '修复四项'),
-  );
-  await poll(next);
-  await poll(next);
-  assert.deepEqual(sent, [
-    ['A', '检查中'],
-    ['A', '修复四项'],
+  turn(a, 'orca:in', 'turn', {}, 'running');
+  call(a, 'now');
+  say(a, '草稿');
+  turn(a, 'another', 'other');
+  say(a, '未授权', 'other');
+  await start().poll();
+  assert.deepEqual(sent, [['A', '公开']]);
+});
+for (const phase of ['start', 'progress', 'final', 'unchanged'])
+  test('按群控制定时回传 ' + phase, async (t) => {
+    const {
+        rooms: [a, b],
+        schedule,
+        say,
+        start,
+        sent,
+      } = await setup(t),
+      r = start();
+    await r.settings(a.key, {
+      enabled: true,
+      start: false,
+      progress: false,
+      final: false,
+      unchanged: false,
+      [phase]: true,
+    });
+    for (const room of [a, b]) {
+      schedule(room);
+      say(room, '处理中', 'auto');
+      say(room, phase === 'unchanged' ? 'NO_REPLY' : '结果', 'auto');
+    }
+    await r.poll();
+    const next = start();
+    await next.restore();
+    await next.poll();
+    assert.deepEqual(sent, [
+      [
+        'A',
+        { start: '⏱ 巡检 已开始。', progress: '处理中', final: '结果', unchanged: '巡检 已结束，本轮无更新。' }[phase],
+      ],
+    ]);
+  });
+test('定时失败、手动触发和静默简报分别处理', async (t) => {
+  const {
+      rooms: [a, b],
+      schedule,
+      say,
+      start,
+      sent,
+    } = await setup(t),
+    r = start();
+  for (const room of [a, b]) await r.settings(room.key, { ...enabled, start: false, unchanged: false });
+  schedule(a, 'scheduled', 'failed');
+  schedule(b, 'manual');
+  say(b, 'private', 'auto');
+  await r.poll();
+  assert.deepEqual(sent, [['A', '巡检 执行异常，请在 Orca 核查。']]);
+});
+test('两群并发同名文件隔离，拒绝链接和调用后覆盖', async (t) => {
+  const {
+    rooms: [a, b],
+    dir,
+    call,
+    start,
+    sent,
+  } = await setup(t);
+  for (const room of [a, b]) {
+    const d = await dir(room);
+    await writeFile(join(d, 'report.pdf'), room.target);
+    await symlink('report.pdf', join(d, 'link.pdf'));
+    for (const name of ['report.pdf', 'link.pdf', '../report.pdf']) call(room, randomUUID(), { kind: 'file', name });
+    call(
+      room,
+      'changed',
+      { kind: 'file', name: 'report.pdf' },
+      { receipt: { status: 'pending', acceptedAt: Date.now() - 2000 } },
+    );
+  }
+  await start().poll();
+  assert.deepEqual(sent.sort(), [
+    ['A', 'file', 65],
+    ['B', 'file', 66],
   ]);
 });
-test('无变化简报独立可选，不转发静默标记或混入手动指令的轮次', async (t) => {
+test('五张图片按调用编号各一次，同一成品独立再次调用仍发送', async (t) => {
   const {
-    start,
-    rooms: [a],
-    rows,
-    sent,
-    poll,
-    schedule,
-  } = await setup(t);
-  const r = start(),
-    flags = { ...enabled, start: false, progress: false, final: false };
-  await r.settings(a.key, flags);
-  schedule(a);
-  rows.push(turn('one', 'opener'), message('one', '内部进度'), message('one', 'NO_REPLY'));
-  await poll(r);
-  await r.settings(a.key, { ...flags, unchanged: false });
-  schedule(a, { id: 'two' });
-  rows.push(turn('two', 'two'), message('two', 'NO_REPLY'));
-  await poll(r);
-  await r.settings(a.key, { ...enabled, start: false });
-  schedule(a, { id: 'three' });
-  rows.push(turn('three', 'three'), { parent: 'three', role: 'user', text: '手动' }, message('three', '私人内容'));
-  await poll(r);
-  assert.deepEqual(sent, [['A', '巡检 已结束，本轮无更新。']]);
-});
-
-test('主动通知与同轮自动化正文去重，回执未知重启不自动重发', async (t) => {
-  const {
-    start,
-    rooms: [a],
-    rows,
-    notify,
-    schedule,
-    poll,
-  } = await setup(t);
-  const calls = [];
-  const make = () =>
-    start({
-      ws: {
-        sendMessage: async (target, body) => {
-          calls.push([target, body.markdown.content]);
-          throw Error('ack timeout');
-        },
-      },
-    });
-  const r = make();
-  await r.settings(a.key, { ...enabled, start: false });
-  schedule(a);
-  rows.push(turn('parent', 'opener'), message('parent', text.text));
-  notify(a, await r.submit(text), text);
-  await poll(r);
-  const next = make();
-  await next.restore();
-  await poll(next);
-  assert.deepEqual(next.status(), []);
-  assert.deepEqual(calls, [['A', text.text]]);
-});
-test('设置拒绝非法值，待核验期间更换群会话不向新会话发送', async (t) => {
-  const {
-    start,
-    rooms: [a],
-    notify,
-    sent,
-    poll,
-    store,
-    key,
-  } = await setup(t);
-  const r = start();
-  await assert.rejects(r.settings(a.key, { enabled: true }));
-  notify(a, await r.submit(text), text);
-  store.get(key(a)).id = randomUUID();
-  await poll(r);
-  assert.deepEqual(sent, []);
-});
-
-test('群请求中途插入本机指令，不转发手动回复或关联后续私人委派', () => {
-  const rows = [
-    { kind: 'message', role: 'user', id: 'entry', text: '[wecom:live]' },
-    turn('root', 'entry'),
-    { kind: 'message', role: 'user', id: 'local', parent: 'root', text: 'local' },
-    message('root', 'private'),
-    { kind: 'agent-start', parent: 'root', dispatch: 'secret', worker: { address: 'w', orcaSessionId: 's' } },
-  ];
-  const { result, waiting } = outputs(rows, [['entry', 'live']]);
-  assert.deepEqual(result, []);
-  assert.equal(waiting.size, 0);
-});
-
-test('同轮跨进度与文本去重，追加输入和另一轮仍独立投递', async (t) => {
-  const {
-    start,
-    rooms: [a],
-    record,
-    notify,
-    poll,
-    sent,
-  } = await setup(t);
-  const r = start();
-  record(a, {}, { kind: 'turn', id: 'parent' });
-  for (const kind of ['progress', 'text']) {
-    const value = { ...text, kind };
-    notify(a, await r.submit(value), value);
-  }
-  record(a, { origin: 'user' }, { id: 'orca:append' });
-  notify(a, await r.submit(text), text);
-  notify(a, await r.submit(text), text, { parent: 'other' });
-  await Promise.all([poll(r), poll(r)]);
-  await poll(r);
-  assert.deepEqual(sent, Array(3).fill(['A', text.text]));
-});
-for (const explicitFirst of [true, false])
-  test('工具与群回显同文只发一次，先到的是' + (explicitFirst ? '工具' : '群回复'), async (t) => {
-    const {
-      start,
       rooms: [a],
-      store,
-      key,
-      notify,
-      poll,
+      call,
+      start,
       sent,
-    } = await setup(t);
-    const room = store.get(key(a));
-    room.deliveryVersion = 1;
-    room.jobs = [{ taskId: randomUUID(), input: 'orca:op', start: Date.now() }];
-    const rows = [{ role: 'user', id: 'orca:op' }, turn('parent', 'orca:op'), message('parent', text.text)];
-    const r = start({ read: async () => rows, files: async () => [] });
-    await r.restore();
-    if (!explicitFirst) await r.poll();
-    notify(a, await r.submit(text), text);
-    await poll(r);
-    await poll(r);
-    assert.deepEqual(sent, [['A', text.text]]);
-  });
-test('提交后同名文件被覆盖时拒绝发送，其他群继续投递', async (t) => {
-  const {
-    start,
-    rooms: [a, b],
-    store,
-    files,
-    notify,
-    poll,
+      dir,
+    } = await setup(t),
+    d = await dir(a);
+  for (let n = 1; n <= 5; n++) {
+    const name = n + '.png';
+    await writeFile(join(d, name), Buffer.concat([png, Buffer.from([n])]));
+    for (let i = 0; i < 2; i++) call(a, 'id' + n, { kind: 'image', name });
+  }
+  call(a, 'again', { kind: 'image', name: '1.png' });
+  await start().poll();
+  await start().poll();
+  assert.deepEqual(
     sent,
-    logs,
-  } = await setup(t);
-  const r = start(),
-    dir = 'notify/' + a.id;
-  files.push(dir);
-  await mkdir(folder(dir), { recursive: true });
-  const input = { kind: 'file', name: 'shared.pdf' };
-  const receipt = await r.submit(input);
-  store.get([...store.keys()].find((k) => k.endsWith(receipt.id))).time -= 1000;
-  await writeFile(join(folder(dir), input.name), 'replaced');
-  notify(a, receipt, input);
-  notify(b, await r.submit(text), text);
-  await poll(r);
-  assert.deepEqual(sent, [['B', text.text]]);
-  assert.ok(logs.includes('notify.publish_failed'));
+    [1, 2, 3, 4, 5, 1].map((n) => ['A', 'image', n]),
+  );
 });
-
-test('当前会话意外绑定两群时拒绝路由，不以最近使用的群代替', async (t) => {
+test('持久化失败不发送，首个回执超时不重发且后项继续', async (t) => {
   const {
-    start,
-    rooms: [a, b],
-    store,
-    key,
-    notify,
-    poll,
-    sent,
-  } = await setup(t);
-  store.get(key(b)).id = a.id;
-  const r = start();
-  notify(a, await r.submit(text), text);
-  await poll(r);
-  assert.deepEqual(sent, []);
+      rooms: [a],
+      call,
+      start,
+      storage,
+      logs,
+    } = await setup(t),
+    attempts = [];
+  const ws = {
+    sendMessage: async (_, m) => {
+      attempts.push(m.markdown.content);
+      if (attempts.length === 1) throw Error('ack timeout');
+    },
+  };
+  call(a, 'first');
+  call(a, 'next', { kind: 'text', text: '后续' });
+  await start({
+    ws,
+    storage: {
+      ...storage,
+      set: () => {
+        throw Error('io');
+      },
+    },
+  }).poll();
+  assert.deepEqual(attempts, []);
+  await start({ ws }).poll();
+  await start({ ws }).poll();
+  assert.deepEqual(attempts, ['公开', '后续']);
+  assert.ok(logs.includes('outbox.unknown'));
 });
-test('工具图片与群目录同名成品只发一次，重启不重投', async (t) => {
+test('旧版迁移保留开关与群，不保留任务、队列或委派', async (t) => {
   const {
-    start,
     rooms: [a],
     store,
     key,
-    files,
-    notify,
-    poll,
-    sent,
+    start,
   } = await setup(t);
-  const room = store.get(key(a)),
-    taskId = randomUUID();
-  room.deliveryVersion = 1;
-  room.jobs = [{ taskId, input: 'orca:op', start: Date.now() }];
-  const rows = [{ role: 'user', id: 'orca:op' }, turn('parent', 'orca:op')];
-  const input = { kind: 'image', name: 'preview.png' };
-  for (const dir of [taskId, 'notify/' + a.id]) {
-    files.push(dir);
-    await mkdir(folder(dir), { recursive: true });
-    await writeFile(join(folder(dir), input.name), Buffer.from('89504e470d0a1a0a', 'hex'));
-  }
-  const r = start({ read: async () => rows });
-  await r.restore();
-  const receipt = await r.submit(input);
-  files.push(receipt.id);
-  notify(a, receipt, input);
-  await poll(r);
+  Object.assign(a, { deliveryVersion: 1, jobs: [{}], outbox: [{}], automation: { flags: enabled, runs: [{}] } });
+  await start().restore();
+  const room = store.get(key(a));
+  assert.equal(room.id, a.id);
+  assert.equal(room.jobs, undefined);
+  assert.equal(room.outbox, undefined);
+  assert.equal(room.automation.runs, undefined);
+  assert.deepEqual(room.automation.flags, enabled);
+});
+
+test('调用记录分批落库，未完成不发，原地完成即发，重启后同编号新记录仍去重', async (t) => {
+  const {
+      rooms: [a],
+      db,
+      call,
+      start,
+      sent,
+      logs,
+    } = await setup(t),
+    r = start();
+  call(a, 'same', undefined, { state: 'running' });
+  await r.poll();
+  assert.deepEqual(sent, []);
+  db.exec("update journal_items set lifecycle_state='completed'");
+  await r.poll();
+  assert.deepEqual(sent, [['A', '公开']]);
   const next = start();
   await next.restore();
-  await poll(next);
-  assert.deepEqual(sent, [['A', 'image', 10]]);
+  call(a, 'same', { kind: 'text', text: '修改后的重复记录' });
+  call(a, 'different');
+  await next.poll();
+  assert.deepEqual(sent, [
+    ['A', '公开'],
+    ['A', '公开'],
+  ]);
+  assert.ok(logs.includes('call.duplicate'));
+});
+test('一个群的网络等待不会阻挡另一个群消费消息', { timeout: 5000 }, async (t) => {
+  const {
+    rooms: [a, b],
+    call,
+    start,
+  } = await setup(t);
+  const release = Promise.withResolvers(),
+    started = Promise.withResolvers(),
+    delivered = Promise.withResolvers();
+  const r = start({
+    ws: {
+      sendMessage: async (target) => {
+        if (target === 'A') {
+          started.resolve();
+          await release.promise;
+        } else delivered.resolve();
+      },
+    },
+  });
+  call(a, 'a');
+  const first = r.poll();
+  await started.promise;
+  call(b, 'b');
+  await r.poll();
+  await delivered.promise;
+  release.resolve();
+  await first;
+});
+test('定时开始与后到的公开进度和最终结果按消息顺序投递，插入私聊后停止自动转发', async (t) => {
+  const {
+      rooms: [a, b],
+      schedule,
+      say,
+      put,
+      call,
+      db,
+      start,
+      sent,
+    } = await setup(t),
+    r = start();
+  for (const room of [a, b]) await r.settings(room.key, enabled);
+  schedule(a, 'scheduled', 'running');
+  await r.poll();
+  say(a, '进度', 'auto');
+  call(a, 'extra', { kind: 'text', text: '额外通知' }, { parent: 'auto' });
+  await r.poll();
+  say(a, '完成', 'auto');
+  db.exec("update journal_items set lifecycle_state='completed' where kind='turn'");
+  await r.poll();
+  schedule(b);
+  put(b, 'message', {}, { parent: 'auto', role: 'user' });
+  say(b, 'private', 'auto');
+  await r.poll();
+  assert.deepEqual(
+    sent.map((v) => v[1]),
+    ['⏱ 巡检 已开始。', '进度', '额外通知', '完成', '⏱ 巡检 已开始。'],
+  );
+});
+test('拒绝非法定时设置，禁用后不回传且再开启不追发旧运行', async (t) => {
+  const {
+      rooms: [a],
+      schedule,
+      say,
+      start,
+      sent,
+    } = await setup(t),
+    r = start();
+  await assert.rejects(r.settings(a.key, { ...enabled, enabled: 'true' }));
+  await r.settings(a.key, defaults);
+  schedule(a);
+  say(a, '旧内容', 'auto');
+  await r.poll();
+  await r.settings(a.key, enabled);
+  await r.poll();
+  assert.deepEqual(sent, []);
 });
