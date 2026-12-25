@@ -319,3 +319,118 @@ test('多个委派逐个完成，排除伪造通知、私人轮次和无关子�
     ['firstTurn', 'secondTurn', 'lastTurn'],
   );
 });
+
+test('两轮中途汇报和完成通知跨重启逐条回传，保留同文独立输出', async () => {
+  const { start, rows, sent, calls } = rig();
+  const append = (...items) => {
+    for (const item of items) rows.push(Object.assign(item, { ordinal: rows.length + 1 }));
+  };
+  let r = start();
+  await r.receive(body);
+  const turn = (id, opener) => ({ kind: 'turn', id, opener, state: 'completed' });
+  const line = (parent, text) => ({
+    kind: 'message',
+    role: 'assistant',
+    parent,
+    text,
+    id: randomUUID(),
+  });
+  append(
+    { role: 'user', id: 'q', text: calls[0][1] },
+    turn('t', 'q'),
+    { kind: 'agent-start', parent: 't', worker, dispatch: 'd' },
+    line('t', '开始'),
+  );
+  await r.poll();
+  await r.receive({ ...body, msgid: '追问' });
+  append(
+    { role: 'user', id: 'f', text: calls[1][1] },
+    turn('t2', 'f'),
+    { kind: 'tool-call', parent: 't2', followUp: { dispatch: 'd', worker } },
+    line('t2', '已追加'),
+  );
+  await r.poll();
+  for (const id of ['a', 'b']) {
+    const update = notice(id, 'd', rows.length);
+    update.text = '内部汇报';
+    update.origin.orchestration.messages = [{ from: worker.address, messageId: id, content: {} }];
+    update.mail = [{ id, type: 'status', address: worker.address, child: worker.orcaSessionId, dispatch: 'd' }];
+    append(update);
+    await r.poll();
+    const current = turn('turn' + id, id);
+    current.state = 'running';
+    append(current);
+    append(line(current.id, '核查中'));
+    await r.poll();
+    assert.notEqual(sent.at(-1)[1], '核查中');
+    append({ kind: 'tool-call', parent: current.id });
+    await r.poll();
+    assert.equal(sent.at(-1)[1], '核查中');
+    append(line(current.id, 'Viewed image'));
+    append(line(current.id, '阶段' + id));
+    current.state = 'completed';
+    await Promise.all([r.poll(), r.event({ sessionId: 'id1' })]);
+    r = start();
+    await r.restore();
+    await r.poll();
+    assert.ok(r.status().length);
+  }
+  append(notice('done', 'd', rows.length));
+  await r.poll();
+  assert.ok(r.status().length);
+  append(turn('final', 'done'), line('final', '结束'));
+  await r.poll();
+  await r.poll();
+  assert.deepEqual(
+    sent,
+    ['开始', '已追加', '核查中', '阶段a', '核查中', '阶段b', '结束'].map((text) => [body.chatid, text]),
+  );
+  assert.deepEqual(r.status(), []);
+});
+
+test('进度与另一委派完成合并时只回传一次，未知回执隔离且不阻止最后结论', async () => {
+  const { start, calls, rows } = rig();
+  const attempts = [];
+  const make = () =>
+    start({
+      ws: {
+        sendMessage: async (_, b) => {
+          attempts.push(b.markdown.content);
+          if (b.markdown.content === '合并进度') throw Error('ack timeout');
+        },
+      },
+    });
+  let r = make();
+  await r.receive(body);
+  const mixed = notice('mixed', 'a', 5);
+  mixed.origin.orchestration.messages.push({ messageId: 'second', from: worker.address, content: {} });
+  mixed.mail = [
+    null,
+    { id: 'second', type: 'status', address: worker.address, child: worker.orcaSessionId, dispatch: 'b' },
+  ];
+  rows.push(
+    { role: 'user', text: calls[0][1], id: 'q', ordinal: 1 },
+    { kind: 'turn', id: 't', opener: 'q', state: 'completed', ordinal: 2 },
+    { kind: 'agent-start', parent: 't', dispatch: 'a', worker, ordinal: 3 },
+    { kind: 'agent-start', parent: 't', dispatch: 'b', worker, ordinal: 4 },
+    mixed,
+    { kind: 'turn', id: 'm', opener: 'mixed', state: 'completed', ordinal: 6 },
+    { kind: 'message', id: 'progress', parent: 'm', role: 'assistant', text: '合并进度', ordinal: 7 },
+  );
+  await r.poll();
+  assert.equal(r.unknown().length, 1);
+  r = make();
+  await r.restore();
+  await r.poll();
+  rows.push(
+    notice('finished', 'b', 8),
+    { kind: 'turn', id: 'end', opener: 'finished', state: 'completed', ordinal: 9 },
+    { kind: 'message', id: 'reply', parent: 'end', role: 'assistant', text: '最终结论', ordinal: 10 },
+  );
+  await r.poll();
+  await r.poll();
+  assert.deepEqual(attempts, ['合并进度', '最终结论']);
+  assert.equal(r.unknown().length, 1);
+  await r.resolve(r.unknown()[0].value, true);
+  assert.deepEqual(r.status(), []);
+});

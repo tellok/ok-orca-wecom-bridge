@@ -72,7 +72,7 @@ export async function ensureRoom(bot, r, call = cli) {
 export const sendNow = (id, text, call = cli) => call('agent', 'send', id, '--text', text, '--now');
 // Orca mail notices carry payload offsets into the user message. Never search
 // arbitrary prose for a dispatch ID or treat worker text as a bridge prompt.
-function completions(row, pending) {
+function workerNotices(row, pending) {
   const { senders, orchestration } = row.origin;
   if (
     orchestration?.message !== 'mail-notice' ||
@@ -82,36 +82,52 @@ function completions(row, pending) {
   )
     return [];
   const matches = [];
-  for (const message of orchestration.messages) {
-    const span = message?.content?.payload;
-    if (
-      !Array.isArray(span) ||
-      span.length !== 2 ||
-      !span.every(Number.isSafeInteger) ||
-      span[0] < 0 ||
-      span[1] <= span[0] ||
-      span[1] > row.text.length
-    )
-      return [];
-    let payload;
-    try {
-      payload = JSON.parse(row.text.slice(...span));
-    } catch {
-      return [];
+  for (const [index, message] of orchestration.messages.entries()) {
+    if (!message) return [];
+    const record = row.mail?.[index];
+    // A numbered notice must agree with the independent host lookup.
+    if (message.messageId && (!record || record.id !== message.messageId)) return [];
+    const terminal = !record || record.type === 'worker_done';
+    let task;
+    if (terminal) {
+      const span = message.content?.payload;
+      if (
+        !Array.isArray(span) ||
+        span.length !== 2 ||
+        !span.every(Number.isSafeInteger) ||
+        span[0] < 0 ||
+        span[1] <= span[0] ||
+        span[1] > row.text.length
+      )
+        return [];
+      let payload;
+      try {
+        payload = JSON.parse(row.text.slice(...span));
+      } catch {
+        return [];
+      }
+      if (!['succeeded', 'failed', 'cancelled', 'interrupted'].includes(payload?.outcome)) return [];
+      if (record && record.dispatch !== payload.dispatchId) return [];
+      task = pending.get(payload.dispatchId);
+    } else {
+      task = pending.get(record.dispatch);
     }
-    const task = pending.get(payload?.dispatchId);
-    if (!task || !['succeeded', 'failed', 'cancelled', 'interrupted'].includes(payload.outcome)) return [];
+    if (!task || (record && (record.child !== task.worker.orcaSessionId || record.address !== task.worker.address)))
+      return [];
+    // Questions may be sent as dispatch:<id> with no relation flag. Only
+    // accept that alias after the host proves its provenance and worker.
+    const alias = record && message.from === record.sender && message.from === 'dispatch:' + record.dispatch;
     if (
-      message.from !== task.worker.address ||
+      (!alias && message.from !== task.worker.address) ||
       !senders.some(
         (s) =>
-          s?.relation === 'worker' &&
-          s.party?.address === task.worker.address &&
+          (s?.relation === 'worker' || (alias && s?.relation == null)) &&
+          s?.party?.address === message.from &&
           s.party.orcaSessionId === task.worker.orcaSessionId,
       )
     )
       return [];
-    matches.push(task);
+    matches.push({ task, terminal });
   }
   return matches;
 }
@@ -128,7 +144,7 @@ export function outputs(rows, tokens) {
     if (row.parent) tails.set(row.parent, row.ordinal);
     if (row.role === 'user') {
       if (row.origin?.kind === 'agent') {
-        const tasks = completions(row, pending);
+        const tasks = workerNotices(row, pending);
         if (tasks.length) replies.set(row.id, tasks);
       } else {
         const token = tokens.find((t) => row.text.startsWith('[wecom:' + t + ']'));
@@ -138,21 +154,25 @@ export function outputs(rows, tokens) {
     if (row.kind === 'turn') {
       current = undefined;
       const tasks = replies.get(row.opener);
-      const token = prompts.get(row.opener) ?? tasks?.[0].token;
+      const token = prompts.get(row.opener) ?? tasks?.[0].task.token;
       if (!token) continue;
-      current = { ...row, token, continuation: !!tasks };
+      const owners = tasks ? new Set(tasks.flatMap(({ task }) => [...task.tokens])) : new Set([token]);
+      current = { ...row, token, owners, continuation: !!tasks, progress: tasks?.some((m) => !m.terminal) };
       turns.set(row.id, current);
       // A notice may arrive before its turn. Keep waiting until the turn exists.
-      for (const task of tasks || []) pending.delete(task.dispatch);
+      for (const { task, terminal } of tasks || []) {
+        if (terminal) pending.delete(task.dispatch);
+        else for (const owner of owners) task.tokens.add(owner);
+      }
     }
     if (row.kind === 'tool-call' && row.followUp) {
       const owner = turns.get(row.parent);
       if (!owner) continue;
       const { dispatch, worker } = row.followUp;
       const task = pending.get(dispatch);
-      if (!task) pending.set(dispatch, { dispatch, worker, token: owner.token, tokens: new Set([owner.token]) });
+      if (!task) pending.set(dispatch, { dispatch, worker, token: owner.token, tokens: new Set(owner.owners) });
       else if (task.worker.address === worker.address && task.worker.orcaSessionId === worker.orcaSessionId)
-        task.tokens.add(owner.token);
+        for (const token of owner.owners) task.tokens.add(token);
     }
     if (row.kind === 'agent-start') {
       // Thread-scoped starts lack a parent. Require both ordering and a time match.
@@ -173,7 +193,7 @@ export function outputs(rows, tokens) {
           dispatch: row.dispatch,
           worker: row.worker,
           token: owner.token,
-          tokens: new Set([owner.token]),
+          tokens: new Set(owner.owners),
         });
     }
   }

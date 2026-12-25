@@ -28825,28 +28825,41 @@ async function ensureRoom(bot, r, call = cli) {
   return r.id;
 }
 var sendNow = (id, text, call = cli) => call("agent", "send", id, "--text", text, "--now");
-function completions(row, pending) {
+function workerNotices(row, pending) {
   const { senders, orchestration } = row.origin;
   if (orchestration?.message !== "mail-notice" || !Array.isArray(senders) || !Array.isArray(orchestration.messages) || !orchestration.messages.length)
     return [];
   const matches = [];
-  for (const message of orchestration.messages) {
-    const span = message?.content?.payload;
-    if (!Array.isArray(span) || span.length !== 2 || !span.every(Number.isSafeInteger) || span[0] < 0 || span[1] <= span[0] || span[1] > row.text.length)
-      return [];
-    let payload;
-    try {
-      payload = JSON.parse(row.text.slice(...span));
-    } catch {
-      return [];
+  for (const [index, message] of orchestration.messages.entries()) {
+    if (!message) return [];
+    const record = row.mail?.[index];
+    if (message.messageId && (!record || record.id !== message.messageId)) return [];
+    const terminal = !record || record.type === "worker_done";
+    let task;
+    if (terminal) {
+      const span = message.content?.payload;
+      if (!Array.isArray(span) || span.length !== 2 || !span.every(Number.isSafeInteger) || span[0] < 0 || span[1] <= span[0] || span[1] > row.text.length)
+        return [];
+      let payload;
+      try {
+        payload = JSON.parse(row.text.slice(...span));
+      } catch {
+        return [];
+      }
+      if (!["succeeded", "failed", "cancelled", "interrupted"].includes(payload?.outcome)) return [];
+      if (record && record.dispatch !== payload.dispatchId) return [];
+      task = pending.get(payload.dispatchId);
+    } else {
+      task = pending.get(record.dispatch);
     }
-    const task = pending.get(payload?.dispatchId);
-    if (!task || !["succeeded", "failed", "cancelled", "interrupted"].includes(payload.outcome)) return [];
-    if (message.from !== task.worker.address || !senders.some(
-      (s) => s?.relation === "worker" && s.party?.address === task.worker.address && s.party.orcaSessionId === task.worker.orcaSessionId
+    if (!task || record && (record.child !== task.worker.orcaSessionId || record.address !== task.worker.address))
+      return [];
+    const alias = record && message.from === record.sender && message.from === "dispatch:" + record.dispatch;
+    if (!alias && message.from !== task.worker.address || !senders.some(
+      (s) => (s?.relation === "worker" || alias && s?.relation == null) && s?.party?.address === message.from && s.party.orcaSessionId === task.worker.orcaSessionId
     ))
       return [];
-    matches.push(task);
+    matches.push({ task, terminal });
   }
   return matches;
 }
@@ -28857,7 +28870,7 @@ function outputs(rows, tokens) {
     if (row.parent) tails.set(row.parent, row.ordinal);
     if (row.role === "user") {
       if (row.origin?.kind === "agent") {
-        const tasks = completions(row, pending);
+        const tasks = workerNotices(row, pending);
         if (tasks.length) replies.set(row.id, tasks);
       } else {
         const token = tokens.find((t) => row.text.startsWith("[wecom:" + t + "]"));
@@ -28867,20 +28880,24 @@ function outputs(rows, tokens) {
     if (row.kind === "turn") {
       current = void 0;
       const tasks = replies.get(row.opener);
-      const token = prompts.get(row.opener) ?? tasks?.[0].token;
+      const token = prompts.get(row.opener) ?? tasks?.[0].task.token;
       if (!token) continue;
-      current = { ...row, token, continuation: !!tasks };
+      const owners = tasks ? new Set(tasks.flatMap(({ task }) => [...task.tokens])) : /* @__PURE__ */ new Set([token]);
+      current = { ...row, token, owners, continuation: !!tasks, progress: tasks?.some((m) => !m.terminal) };
       turns.set(row.id, current);
-      for (const task of tasks || []) pending.delete(task.dispatch);
+      for (const { task, terminal } of tasks || []) {
+        if (terminal) pending.delete(task.dispatch);
+        else for (const owner of owners) task.tokens.add(owner);
+      }
     }
     if (row.kind === "tool-call" && row.followUp) {
       const owner = turns.get(row.parent);
       if (!owner) continue;
       const { dispatch, worker } = row.followUp;
       const task = pending.get(dispatch);
-      if (!task) pending.set(dispatch, { dispatch, worker, token: owner.token, tokens: /* @__PURE__ */ new Set([owner.token]) });
+      if (!task) pending.set(dispatch, { dispatch, worker, token: owner.token, tokens: new Set(owner.owners) });
       else if (task.worker.address === worker.address && task.worker.orcaSessionId === worker.orcaSessionId)
-        task.tokens.add(owner.token);
+        for (const token of owner.owners) task.tokens.add(token);
     }
     if (row.kind === "agent-start") {
       const owner = row.parent ? turns.get(row.parent) : current;
@@ -28892,7 +28909,7 @@ function outputs(rows, tokens) {
           dispatch: row.dispatch,
           worker: row.worker,
           token: owner.token,
-          tokens: /* @__PURE__ */ new Set([owner.token])
+          tokens: new Set(owner.owners)
         });
     }
   }
@@ -28945,7 +28962,9 @@ async function journal(id, after = 0) {
     worker: JSON.parse(row.worker || "null"),
     text: (JSON.parse(row.blocks || "[]") || []).filter((b) => b.type === "text").map((b) => b.text).join("")
   }));
-  await correlateSends(rows, id, join6(homedir4(), "Library/Application Support/orca/orchestration.db"));
+  const dispatchDb = join6(homedir4(), "Library/Application Support/orca/orchestration.db");
+  await correlateSends(rows, id, dispatchDb);
+  await correlateMail(rows, id, dispatchDb);
   return rows;
 }
 async function correlateSends(rows, session, db) {
@@ -28958,7 +28977,9 @@ async function correlateSends(rows, session, db) {
     if (row.kind !== "tool-call" || row.state !== "completed" || !row.parent || !command) continue;
     const target = command.match(/\borchestration send\s+--to(?:=|\s+)['"]*dispatch:(ctx_[a-z0-9]+)(?=['"\s]|$)/i)?.[1];
     if (!target) continue;
-    const follow = receipt?.match(/^delivery=follow_up followUpOf=(ctx_[a-z0-9]+) dispatchId=(ctx_[a-z0-9]+)\s/i);
+    const follow = receipt?.match(
+      /^delivery=(?:follow_up|reopened) followUpOf=(ctx_[a-z0-9]+) dispatchId=(ctx_[a-z0-9]+)\s/i
+    );
     const message = receipt?.match(/^messageId=(msg_[a-z0-9]+)\s*$/i)?.[1];
     if (follow?.[1] === target || message)
       candidates.push({ row, target, dispatch: message ? target : follow[2], message });
@@ -28986,6 +29007,41 @@ async function correlateSends(rows, session, db) {
     if (!Number.isFinite(at) || !Number.isFinite(turn.started) || !Number.isFinite(row.observed) || at + 999 < Math.max(turn.started, row.observed) || at > (turn.ended ?? Date.now()))
       continue;
     row.followUp = { dispatch, worker: { address: record.address, orcaSessionId: record.child } };
+  }
+}
+async function correlateMail(rows, session, db) {
+  if (!/^[a-f0-9-]{36}$/i.test(session)) throw Error("\u65E0\u6548\u4F1A\u8BDD");
+  const notices = rows.filter(
+    (r) => r.role === "user" && r.origin?.kind === "agent" && r.origin.orchestration?.message === "mail-notice" && Array.isArray(r.origin.orchestration.messages)
+  );
+  const ids = [
+    ...new Set(
+      notices.flatMap((row) => row.origin.orchestration.messages.map((m) => m?.messageId)).filter((id) => typeof id === "string" && /^msg_[a-z0-9_-]{1,128}$/i.test(id))
+    )
+  ];
+  const records = /* @__PURE__ */ new Map();
+  for (let i = 0; i < ids.length; i += 250) {
+    const keys = ids.slice(i, i + 250).map((id) => "'" + id + "'").join(",");
+    const sql = `SELECT m.id,m.type,m.run_id as run,m.from_handle as sender,d.assignee_handle as address,m.to_handle as mailbox,
+      d.id as dispatch,d.assignee_orca_session_id as child
+      FROM messages m JOIN message_dispatch_provenance p ON p.message_id=m.id
+      JOIN dispatch_contexts d ON d.id=p.dispatch_id AND d.run_id=m.run_id
+      WHERE m.id IN (${keys}) AND d.creator_orca_session_id='${session}'
+      AND (m.from_handle=d.assignee_handle OR m.from_handle='dispatch:'||d.id) AND m.to_handle='run:'||d.run_id`;
+    const { stdout } = await run3("/usr/bin/sqlite3", ["-readonly", "-json", "-cmd", ".timeout 2000", db, sql], {
+      timeout: 8e3,
+      maxBuffer: 2e6
+    });
+    for (const record of JSON.parse(stdout || "[]")) records.set(record.id, record);
+  }
+  for (const row of notices) {
+    const { mailbox, messages } = row.origin.orchestration;
+    row.mail = messages.map((message) => {
+      const record = records.get(message?.messageId);
+      if (!record?.child || record.run !== message.runId || record.sender !== message.from || record.mailbox !== mailbox)
+        return null;
+      return record;
+    });
   }
 }
 
@@ -29288,7 +29344,11 @@ function bridge({
         log("debug", "delegation.waiting", { room: r.key, token: job.token });
       }
       for (const turn of turns)
-        if (turn.continuation) log("debug", "delegation.matched", { room: r.key, token: turn.token });
+        if (turn.continuation)
+          log("debug", turn.progress ? "delegation.progress" : "delegation.matched", {
+            room: r.key,
+            token: turn.token
+          });
       const last = turns.at(-1);
       const finished = last && turns.every((t) => ["completed", "failed", "cancelled", "interrupted"].includes(t.state));
       const direct = turns.findLast((t) => !t.continuation);
