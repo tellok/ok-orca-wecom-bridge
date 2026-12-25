@@ -28085,7 +28085,7 @@ var run = promisify(execFile);
 var videoLimit = 100 * 1024 * 1024;
 var domains = Object.freeze(["qq.com", "weixin.work", "wecom.work", "qpic.cn"]);
 function source(raw, report, key2) {
-  report.stage = report.hasVideo === false ? "missing_video" : !raw ? "missing_url" : "invalid_url";
+  report.stage = report.hasVideo === false ? "missing_video" : report.hasImage === false ? "missing_image" : !raw ? "missing_url" : "invalid_url";
   const url = new URL(raw);
   report.host = url.hostname;
   report.domain = domains.find((d) => url.hostname === d || url.hostname.endsWith("." + d));
@@ -28125,7 +28125,7 @@ for (const range of [
   const [address, prefix] = range.split("/");
   special.addSubnet(address, Number(prefix));
 }
-function publicVideo(url, signal, report, { resolve = lookup, connect = get } = {}) {
+function publicMedia(url, signal, report, { resolve = lookup, connect = get } = {}) {
   return new Promise((accept, reject) => {
     report.stage = "dns";
     connect(
@@ -28163,15 +28163,15 @@ function publicVideo(url, signal, report, { resolve = lookup, connect = get } = 
 }
 var TooLarge = class extends Error {
 };
-async function downloadVideo(media, request = fetch, report = {}, transport) {
+async function downloadMedia(media, limit, request = fetch, report = {}, transport) {
   const url = source(media?.url, report, media?.aeskey);
   const signal = AbortSignal.timeout(9e4);
-  const response = !report.allowed ? await publicVideo(url, signal, report, transport) : await request(url, { signal, redirect: "error" });
+  const response = !report.allowed ? await publicMedia(url, signal, report, transport) : await request(url, { signal, redirect: "error" });
   report.status = response.status;
   report.received = 0;
   report.stage = response.ok ? "body" : "http";
-  if (!response.ok || !response.body) throw Error("\u89C6\u9891\u4E0B\u8F7D\u5931\u8D25");
-  if (Number(response.headers.get("content-length")) > videoLimit + 32) {
+  if (!response.ok || !response.body) throw Error("\u5A92\u4F53\u4E0B\u8F7D\u5931\u8D25");
+  if (Number(response.headers.get("content-length")) > limit + 32) {
     report.stage = "size";
     await response.body.cancel();
     throw new TooLarge();
@@ -28181,7 +28181,7 @@ async function downloadVideo(media, request = fetch, report = {}, transport) {
   for await (const chunk of response.body) {
     size += chunk.length;
     report.received = size;
-    if (size > videoLimit + 32) {
+    if (size > limit + 32) {
       report.stage = "size";
       throw new TooLarge();
     }
@@ -28192,7 +28192,11 @@ async function downloadVideo(media, request = fetch, report = {}, transport) {
   const buffer = media.aeskey ? (0, import_aibot_node_sdk2.decryptFile)(raw, media.aeskey) : raw;
   report.decrypted = !!media.aeskey;
   report.stage = "size";
-  if (buffer.length > videoLimit) throw new TooLarge();
+  if (buffer.length > limit) throw new TooLarge();
+  return buffer;
+}
+async function downloadVideo(media, request, report = {}, transport) {
+  const buffer = await downloadMedia(media, videoLimit, request, report, transport);
   report.stage = "container";
   report.container = videoFormat(buffer);
   return { buffer, ext: report.container };
@@ -28292,6 +28296,7 @@ async function previews(path, store = (path2, data) => writeFile(path2, data, { 
 // src/diagnostics.mjs
 var stages = /* @__PURE__ */ new Set([
   "missing_video",
+  "missing_image",
   "missing_url",
   "invalid_url",
   "blocked_domain",
@@ -28345,9 +28350,11 @@ async function diagnostics(orca) {
       }
       if (stages.has(fields.stage)) entry.stage = fields.stage;
       if (domains.includes(fields.domain)) entry.domain = fields.domain;
-      if (["mp4", "mov", "avi", "webm"].includes(fields.container)) entry.container = fields.container;
+      if (["mp4", "mov", "avi", "webm", "png", "jpg", "gif", "webp"].includes(fields.container))
+        entry.container = fields.container;
       for (const field of [
         "hasVideo",
+        "hasImage",
         "hasUrl",
         "hasKey",
         "allowed",
@@ -28624,8 +28631,9 @@ import { createHash as createHash2 } from "node:crypto";
 var base = join4(homedir2(), ".orca", "wecom-bridge");
 var folder = (token) => join4(base, token, "out");
 var items = (x) => Array.isArray(x?.mixed?.msg_item) ? x.mixed.msg_item : [x];
+var imageLimit = 10 * 1024 * 1024;
 function format(buf) {
-  if (buf.length > 10 * 1024 * 1024) throw Error("\u56FE\u7247\u8FC7\u5927");
+  if (buf.length > imageLimit) throw Error("\u56FE\u7247\u8FC7\u5927");
   const magic = buf.subarray(0, 8).toString("hex");
   if (magic === "89504e470d0a1a0a") return "png";
   if (magic.startsWith("ffd8ff")) return "jpg";
@@ -28633,7 +28641,7 @@ function format(buf) {
   if (buf.toString("ascii", 8, 12) === "WEBP") return "webp";
   throw Error("\u672A\u77E5\u56FE\u7247");
 }
-async function prompt(ws, b, token, { video, request, preview = previews, cache, log = () => {
+async function prompt(_ws, b, token, { video, request, transport, preview = previews, cache, log = () => {
 } } = {}) {
   const out = folder(token);
   await mkdir3(out, { recursive: true, mode: 448 });
@@ -28665,19 +28673,19 @@ async function prompt(ws, b, token, { video, request, preview = previews, cache,
           image: type === "image",
           quoted: source2 === b.quote
         };
-        if (trace.video)
-          Object.assign(trace, {
-            hasVideo: !!media,
-            hasUrl: typeof media?.url === "string" && !!media.url.trim(),
-            hasKey: !!media?.aeskey
-          });
+        trace[trace.video ? "hasVideo" : "hasImage"] = !!media;
+        trace.hasUrl = typeof media?.url === "string" && !!media.url.trim();
+        trace.hasKey = !!media?.aeskey;
         const started = Date.now();
         log("debug", "media.start", trace);
         try {
           if (trace.video && video) mediaUrl(media?.url, trace);
-          const { buffer, ext } = type === "video" ? await (video ? video(media) : downloadVideo(media, request, trace)) : await ws.downloadFile(mediaUrl(media?.url), media.aeskey);
-          const path = join4(base, token, ++i + "." + (type === "video" ? ext : format(buffer)));
-          if (trace.video) trace.stage = "store";
+          const result = trace.video ? await (video ? video(media) : downloadVideo(media, request, trace, transport)) : { buffer: await downloadMedia(media, imageLimit, request, trace, transport) };
+          const { buffer } = result;
+          trace.stage = "container";
+          trace.container = trace.video ? result.ext : format(buffer);
+          const path = join4(base, token, ++i + "." + trace.container);
+          trace.stage = "store";
           await store(path, buffer);
           log("info", "media.saved", { ...trace, bytes: buffer.length, ms: Date.now() - started });
           if (type === "image") {
@@ -28700,7 +28708,7 @@ async function prompt(ws, b, token, { video, request, preview = previews, cache,
             continue;
           }
           lines.push(
-            title + (error instanceof TooLarge ? "\u8D85\u8FC7 100 MiB \u4E0A\u9650" : "\u672A\u80FD\u8BFB\u53D6") + "\u3002\u8BF7\u660E\u786E\u544A\u77E5\u7528\u6237\u5E76\u8BF7\u5176\u91CD\u65B0\u53D1\u9001\uFF0C\u4E0D\u80FD\u731C\u6D4B\u5185\u5BB9\u3002"
+            title + (error instanceof TooLarge ? trace.video ? "\u8D85\u8FC7 100 MiB \u4E0A\u9650" : "\u8D85\u8FC7 10 MiB \u4E0A\u9650" : "\u672A\u80FD\u8BFB\u53D6") + "\u3002\u8BF7\u660E\u786E\u544A\u77E5\u7528\u6237\u5E76\u8BF7\u5176\u91CD\u65B0\u53D1\u9001\uFF0C\u4E0D\u80FD\u731C\u6D4B\u5185\u5BB9\u3002"
           );
         }
       }
@@ -28865,12 +28873,27 @@ function outputs(rows, tokens) {
       turns.set(row.id, current);
       for (const task of tasks || []) pending.delete(task.dispatch);
     }
+    if (row.kind === "tool-call" && row.followUp) {
+      const owner = turns.get(row.parent);
+      if (!owner) continue;
+      const { dispatch, worker } = row.followUp;
+      const task = pending.get(dispatch);
+      if (!task) pending.set(dispatch, { dispatch, worker, token: owner.token, tokens: /* @__PURE__ */ new Set([owner.token]) });
+      else if (task.worker.address === worker.address && task.worker.orcaSessionId === worker.orcaSessionId)
+        task.tokens.add(owner.token);
+    }
     if (row.kind === "agent-start") {
       const owner = row.parent ? turns.get(row.parent) : current;
       if (!owner || !row.dispatch || !row.worker?.address || !row.worker.orcaSessionId) continue;
       if (!row.parent && !(Number.isFinite(row.observed) && Number.isFinite(owner.started) && row.observed >= owner.started && (owner.ended == null ? owner.state === "running" : row.observed <= owner.ended)))
         continue;
-      pending.set(row.dispatch, { dispatch: row.dispatch, worker: row.worker, token: owner.token });
+      if (!pending.has(row.dispatch))
+        pending.set(row.dispatch, {
+          dispatch: row.dispatch,
+          worker: row.worker,
+          token: owner.token,
+          tokens: /* @__PURE__ */ new Set([owner.token])
+        });
     }
   }
   for (const row of rows) {
@@ -28879,7 +28902,7 @@ function outputs(rows, tokens) {
     if (row.text.trim() === "Viewed image") continue;
     if (turn.state === "completed" || tails.get(turn.id) > row.ordinal) result.push({ ...row, token: turn.token });
   }
-  return { result, turns: [...turns.values()], waiting: new Set([...pending.values()].map((t) => t.token)) };
+  return { result, turns: [...turns.values()], waiting: new Set([...pending.values()].flatMap((t) => [...t.tokens])) };
 }
 
 // src/journal.mjs
@@ -28901,7 +28924,12 @@ async function journal(id, after = 0) {
     CASE WHEN message_role='user' THEN json_extract(payload_json,'$.body.from') END as origin,
     CASE WHEN kind='agent-start' THEN json_extract(payload_json,'$.body.dispatchId') END as dispatch,
     CASE WHEN kind='agent-start' THEN json_extract(payload_json,'$.body.worker.party') END as worker,
-    CASE WHEN kind='agent-start' THEN json_extract(payload_json,'$.observedAt') END as observed,
+    json_extract(payload_json,'$.observedAt') as observed,
+    CASE WHEN kind='tool-call' AND lifecycle_state='completed' AND json_extract(payload_json,'$.body.name')='shell'
+      AND instr(json_extract(payload_json,'$.body.input.command'),'orchestration send')>0
+      THEN substr(json_extract(payload_json,'$.body.input.command'),1,512) END as command,
+    CASE WHEN kind='tool-call' AND lifecycle_state='completed'
+      THEN substr(json_extract(payload_json,'$.body.output.head'),1,256) END as receipt,
     CASE WHEN kind='turn' THEN json_extract(payload_json,'$.body.startedAt') END as started,
     CASE WHEN kind='turn' THEN json_extract(payload_json,'$.body.completedAt') END as ended
     FROM journal_items WHERE session_id='${id}' AND ordinal>=${after} AND root=1 AND hidden=0 AND subagent_row=0
@@ -28911,12 +28939,54 @@ async function journal(id, after = 0) {
     maxBuffer: 32e6,
     timeout: 8e3
   });
-  return JSON.parse(stdout || "[]").map((row) => ({
+  const rows = JSON.parse(stdout || "[]").map((row) => ({
     ...row,
     origin: JSON.parse(row.origin || "null"),
     worker: JSON.parse(row.worker || "null"),
     text: (JSON.parse(row.blocks || "[]") || []).filter((b) => b.type === "text").map((b) => b.text).join("")
   }));
+  await correlateSends(rows, id, join6(homedir4(), "Library/Application Support/orca/orchestration.db"));
+  return rows;
+}
+async function correlateSends(rows, session, db) {
+  if (!/^[a-f0-9-]{36}$/i.test(session)) throw Error("\u65E0\u6548\u4F1A\u8BDD");
+  const candidates = [];
+  for (const row of rows) {
+    const { command, receipt } = row;
+    delete row.command;
+    delete row.receipt;
+    if (row.kind !== "tool-call" || row.state !== "completed" || !row.parent || !command) continue;
+    const target = command.match(/\borchestration send\s+--to(?:=|\s+)['"]*dispatch:(ctx_[a-z0-9]+)(?=['"\s]|$)/i)?.[1];
+    if (!target) continue;
+    const follow = receipt?.match(/^delivery=follow_up followUpOf=(ctx_[a-z0-9]+) dispatchId=(ctx_[a-z0-9]+)\s/i);
+    const message = receipt?.match(/^messageId=(msg_[a-z0-9]+)\s*$/i)?.[1];
+    if (follow?.[1] === target || message)
+      candidates.push({ row, target, dispatch: message ? target : follow[2], message });
+  }
+  if (!candidates.length) return;
+  const ids = new Set(candidates.map((c) => "'" + c.dispatch + "'"));
+  const messages = candidates.filter((c) => c.message).map((c) => "'" + c.message + "'");
+  const sql = `SELECT d.id,d.assignee_handle as address,d.assignee_orca_session_id as child,
+    d.follow_up_of_dispatch_id as previous,strftime('%s',d.created_at)*1000 as created,
+    m.id as message,strftime('%s',m.created_at)*1000 as sent
+    FROM dispatch_contexts d LEFT JOIN messages m ON m.to_handle='dispatch:'||d.id
+    AND m.from_handle='orca_session_id:${session}' AND m.id IN (${messages.join(",") || "NULL"})
+    WHERE d.creator_orca_session_id='${session}' AND d.id IN (${[...ids].join(",")})`;
+  const { stdout } = await run3("/usr/bin/sqlite3", ["-readonly", "-json", "-cmd", ".timeout 2000", db, sql], {
+    timeout: 8e3,
+    maxBuffer: 8e6
+  });
+  const records = JSON.parse(stdout || "[]");
+  const turns = new Map(rows.filter((r) => r.kind === "turn").map((r) => [r.id, r]));
+  for (const { row, target, dispatch, message } of candidates) {
+    const turn = turns.get(row.parent);
+    const record = records.find((r) => r.id === dispatch && (message ? r.message === message : r.previous === target));
+    if (!turn || !record?.address || !record.child) continue;
+    const at = message ? record.sent : record.created;
+    if (!Number.isFinite(at) || !Number.isFinite(turn.started) || !Number.isFinite(row.observed) || at + 999 < Math.max(turn.started, row.observed) || at > (turn.ended ?? Date.now()))
+      continue;
+    row.followUp = { dispatch, worker: { address: record.address, orcaSessionId: record.child } };
+  }
 }
 
 // src/history.mjs

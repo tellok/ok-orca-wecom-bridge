@@ -145,6 +145,15 @@ export function outputs(rows, tokens) {
       // A notice may arrive before its turn. Keep waiting until the turn exists.
       for (const task of tasks || []) pending.delete(task.dispatch);
     }
+    if (row.kind === 'tool-call' && row.followUp) {
+      const owner = turns.get(row.parent);
+      if (!owner) continue;
+      const { dispatch, worker } = row.followUp;
+      const task = pending.get(dispatch);
+      if (!task) pending.set(dispatch, { dispatch, worker, token: owner.token, tokens: new Set([owner.token]) });
+      else if (task.worker.address === worker.address && task.worker.orcaSessionId === worker.orcaSessionId)
+        task.tokens.add(owner.token);
+    }
     if (row.kind === 'agent-start') {
       // Thread-scoped starts lack a parent. Require both ordering and a time match.
       const owner = row.parent ? turns.get(row.parent) : current;
@@ -159,7 +168,13 @@ export function outputs(rows, tokens) {
         )
       )
         continue;
-      pending.set(row.dispatch, { dispatch: row.dispatch, worker: row.worker, token: owner.token });
+      if (!pending.has(row.dispatch))
+        pending.set(row.dispatch, {
+          dispatch: row.dispatch,
+          worker: row.worker,
+          token: owner.token,
+          tokens: new Set([owner.token]),
+        });
     }
   }
   for (const row of rows) {
@@ -169,5 +184,5 @@ export function outputs(rows, tokens) {
     // A later item seals earlier prose. Never publish an in-progress tail.
     if (turn.state === 'completed' || tails.get(turn.id) > row.ordinal) result.push({ ...row, token: turn.token });
   }
-  return { result, turns: [...turns.values()], waiting: new Set([...pending.values()].map((t) => t.token)) };
+  return { result, turns: [...turns.values()], waiting: new Set([...pending.values()].flatMap((t) => [...t.tokens])) };
 }

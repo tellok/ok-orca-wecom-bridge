@@ -1,3 +1,4 @@
+import { imageFixture, png } from './image-fixture.mjs';
 import { diagnostics } from '../src/diagnostics.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -55,19 +56,15 @@ test('直接视频和引用视频都使用各自的临时密钥，原件按输�
   assert.deepEqual(await readdir(folder(token)), []);
 });
 test('引用纯文字、图片、视频及混合内容保留顺序和本次问题', async (t) => {
+  const fixture = imageFixture(url);
   const quote = {
     msgtype: 'mixed',
-    mixed: { msg_item: [{ text: { content: '原话' } }, { image: { url, aeskey: 'k' } }, { video: { url } }] },
-  };
-  const ws = {
-    downloadFile: async (u, k) => {
-      assert.equal(k, 'k');
-      return { buffer: Buffer.from('89504e470d0a1a0a', 'hex') };
-    },
+    mixed: { msg_item: [{ text: { content: '原话' } }, { image: fixture.image }, { video: { url } }] },
   };
   for (const q of [quote, ...quote.mixed.msg_item]) {
     const { token } = request(t);
-    const text = await prompt(ws, { ...question, quote: q }, token, {
+    const text = await prompt({}, { ...question, quote: q }, token, {
+      request: fixture.request,
       video: async () => ({ buffer: mp4, ext: 'mp4' }),
       preview: async () => ['预览图'],
     });
@@ -217,7 +214,7 @@ test('额外视频来源固定已检查的公网地址并解密，拒绝跳转�
   assert.equal(connections, 2);
 });
 
-test('额外来源不接受图片、缺失或畸形密钥和不安全视频地址', async () => {
+test('额外来源拒绝无密钥地址、缺失或畸形密钥和不安全视频地址', async () => {
   const url = 'https://cdn.example/file';
   assert.throws(() => mediaUrl(url));
   for (const aeskey of [undefined, 'bad'])
@@ -231,4 +228,97 @@ test('额外来源不接受图片、缺失或畸形密钥和不安全视频地�
     'http://cdn.example',
   ])
     await assert.rejects(downloadVideo({ url: target, aeskey }, assert.fail), /异常媒体来源/);
+});
+
+test('直发和引用图片分别解密，额外公网来源固定地址且日志脱敏', async (t) => {
+  const { Readable } = await import('node:stream');
+  const { EventEmitter } = await import('node:events');
+  const { token, dir } = request(t),
+    direct = imageFixture(url),
+    quote = imageFixture('https://cdn.example/img?private=abc');
+  const entries = [];
+  const { log } = await diagnostics({
+    settings: { get: () => 'debug', onDidChange: () => ({ dispose() {} }) },
+    log: (line) => entries.push(JSON.parse(line)),
+  });
+  const transport = {
+    resolve(host, opts, done) {
+      assert.equal(host, 'cdn.example');
+      done(null, [{ address: '1.1.1.1' }]);
+    },
+    connect(target, opts, accept) {
+      assert.equal(target, quote.image.url);
+      assert.equal(opts.rejectUnauthorized, true);
+      opts.lookup('cdn.example', {}, (err, address) => {
+        assert.ifError(err);
+        assert.equal(address, '1.1.1.1');
+        accept(Object.assign(Readable.from([quote.data]), { statusCode: 200, headers: {} }));
+      });
+      return new EventEmitter();
+    },
+  };
+  const text = await prompt(
+    {},
+    { ...question, image: direct.image, quote: { msgtype: 'image', image: quote.image } },
+    token,
+    { log, transport, request: direct.request },
+  );
+  assert.match(text, /1\.png[\s\S]*引用内容[\s\S]*2\.png/);
+  for (const name of ['1.png', '2.png']) assert.deepEqual(await readFile(join(dir, name)), png);
+  const saved = entries.filter((e) => e.event === 'media.saved');
+  assert.deepEqual(
+    saved.map((e) => [e.quoted, e.allowed, e.decrypted, e.container, e.received, e.status]),
+    [
+      [false, true, true, 'png', 32, 200],
+      [true, false, true, 'png', 32, 200],
+    ],
+  );
+  assert.ok(saved[1].publicCdn && saved[1].hasImage && saved[1].hasKey && saved[1].hasUrl);
+  for (const secret of [token, dir, 'cdn.example', 'private', direct.image.aeskey, quote.image.aeskey])
+    assert.ok(!JSON.stringify(entries).includes(secret));
+});
+
+test('引用混合图片逐项定位失败并继续处理后续附件', async (t) => {
+  const { token } = request(t),
+    entries = [];
+  const { log } = await diagnostics({
+    settings: { get: () => 'debug', onDidChange: () => ({ dispose() {} }) },
+    log: (line) => entries.push(JSON.parse(line)),
+  });
+  const replies = [
+    new Response('', { status: 403 }),
+    new Response('bad'),
+    new Response('bad'),
+    new Response(Buffer.alloc(10 * 1024 * 1024 + 33)),
+    new Response(png),
+  ];
+  const quote = {
+    mixed: {
+      msg_item: [
+        { msgtype: 'image' },
+        { image: {} },
+        { image: { url: 'https://cdn.example/x' } },
+        { image: { url } },
+        { image: { url, aeskey: 'bad' } },
+        { image: { url } },
+        { image: { url } },
+        { image: { url } },
+      ],
+    },
+  };
+  const text = await prompt({}, { ...question, quote }, token, {
+    log,
+    request: async () => replies.shift(),
+    transport: { connect: assert.fail },
+  });
+  assert.match(text, /这个操作对吗？[\s\S]*超过 10 MiB 上限[\s\S]*请读取图片 .*1\.png/);
+  const results = entries.filter((e) => e.event !== 'media.start');
+  assert.deepEqual(
+    results.map((e) => e.stage),
+    ['missing_image', 'missing_url', 'blocked_domain', 'http', 'decrypt', 'container', 'size', 'store'],
+  );
+  assert.ok(results.every((e, i) => e.item === i + 1 && e.quoted && e.image));
+  assert.equal(results[6].event, 'media.large');
+  assert.equal(results[7].event, 'media.saved');
+  assert.equal(replies.length, 0);
 });

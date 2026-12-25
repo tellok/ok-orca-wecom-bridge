@@ -12,7 +12,14 @@ const run = promisify(execFile);
 export const videoLimit = 100 * 1024 * 1024;
 export const domains = Object.freeze(['qq.com', 'weixin.work', 'wecom.work', 'qpic.cn']);
 function source(raw, report, key) {
-  report.stage = report.hasVideo === false ? 'missing_video' : !raw ? 'missing_url' : 'invalid_url';
+  report.stage =
+    report.hasVideo === false
+      ? 'missing_video'
+      : report.hasImage === false
+        ? 'missing_image'
+        : !raw
+          ? 'missing_url'
+          : 'invalid_url';
   const url = new URL(raw);
   report.host = url.hostname;
   report.domain = domains.find((d) => url.hostname === d || url.hostname.endsWith('.' + d));
@@ -60,7 +67,7 @@ for (const range of [
 }
 
 // Resolve inside the socket lookup so there is no second resolution between checking and connecting.
-function publicVideo(url, signal, report, { resolve = lookup, connect = get } = {}) {
+function publicMedia(url, signal, report, { resolve = lookup, connect = get } = {}) {
   return new Promise((accept, reject) => {
     report.stage = 'dns';
     connect(
@@ -99,18 +106,18 @@ function publicVideo(url, signal, report, { resolve = lookup, connect = get } = 
   });
 }
 export class TooLarge extends Error {}
-export async function downloadVideo(media, request = fetch, report = {}, transport) {
+export async function downloadMedia(media, limit, request = fetch, report = {}, transport) {
   // Limit the ciphertext before buffering it. The SDK strips up to 32 padding bytes.
   const url = source(media?.url, report, media?.aeskey);
   const signal = AbortSignal.timeout(90000);
   const response = !report.allowed
-    ? await publicVideo(url, signal, report, transport)
+    ? await publicMedia(url, signal, report, transport)
     : await request(url, { signal, redirect: 'error' });
   report.status = response.status;
   report.received = 0;
   report.stage = response.ok ? 'body' : 'http';
-  if (!response.ok || !response.body) throw Error('视频下载失败');
-  if (Number(response.headers.get('content-length')) > videoLimit + 32) {
+  if (!response.ok || !response.body) throw Error('媒体下载失败');
+  if (Number(response.headers.get('content-length')) > limit + 32) {
     report.stage = 'size';
     await response.body.cancel();
     throw new TooLarge();
@@ -120,7 +127,7 @@ export async function downloadVideo(media, request = fetch, report = {}, transpo
   for await (const chunk of response.body) {
     size += chunk.length;
     report.received = size;
-    if (size > videoLimit + 32) {
+    if (size > limit + 32) {
       report.stage = 'size';
       throw new TooLarge();
     }
@@ -131,7 +138,11 @@ export async function downloadVideo(media, request = fetch, report = {}, transpo
   const buffer = media.aeskey ? decryptFile(raw, media.aeskey) : raw;
   report.decrypted = !!media.aeskey;
   report.stage = 'size';
-  if (buffer.length > videoLimit) throw new TooLarge();
+  if (buffer.length > limit) throw new TooLarge();
+  return buffer;
+}
+export async function downloadVideo(media, request, report = {}, transport) {
+  const buffer = await downloadMedia(media, videoLimit, request, report, transport);
   report.stage = 'container';
   report.container = videoFormat(buffer);
   return { buffer, ext: report.container };
