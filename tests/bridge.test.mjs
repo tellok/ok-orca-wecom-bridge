@@ -2,7 +2,7 @@ import { imageFixture, png } from './image-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import manifest from '../orca-plugin.json' with { type: 'json' };
-import { route, outputs, sendNow, ensureRoom } from '../src/session.mjs';
+import { hash, route, outputs, sendNow, ensureRoom } from '../src/session.mjs';
 import { bridge, split } from '../src/delivery.mjs';
 import { parts, prompt, folder, images, upload } from '../src/media.mjs';
 import { randomUUID } from 'node:crypto';
@@ -12,7 +12,11 @@ const bot = { id: 'bot', workspace: 'w', agent: 'codex' };
 const body = { chattype: 'group', chatid: '12345678abc', chatname: '设计', msgid: '1', from: { userid: 'a' } };
 test('群名只截短展示 ID，群内共享，跨群、私聊、账号隔离', () => {
   const r = (b) => route(bot, 'a', { ...body, ...b });
-  assert.equal(r().title, '企业微信-设计-12345678');
+  assert.equal(r().title, '企业微信-设计-678abc');
+  assert.equal(r({ chatid: '12345678xyz' }).title, '企业微信-设计-678xyz');
+  assert.notEqual(r().key, r({ chatid: 'different678abc' }).key);
+  assert.equal(r({ chatid: 'abc' }).title, '企业微信-设计-abc');
+  assert.equal(r({ chattype: 'single', from: { userid: '123456789' } }).title, '企业微信-私聊-12345678');
   assert.equal(r().key, r({ from: { userid: 'b' } }).key);
   assert.notEqual(r().key, r({ chatid: '12345678xyz' }).key);
   assert.notEqual(r().key, route(bot, 'b', body).key);
@@ -158,7 +162,7 @@ test('未给群名时可以补录且重启后仍复用原会话', async () => {
   const next = start();
   await next.restore();
   await next.receive({ ...body, msgid: 'next' });
-  assert.match((await next.groups())[0].label, /企业微信-产品组-12345678/);
+  assert.equal((await next.groups())[0].label, '企业微信-产品组-678abc');
   assert.equal(calls[1][0], calls[0][0]);
 });
 test('慢任务只提醒一次，完成后不再发送处理中', async (t) => {
@@ -505,4 +509,60 @@ test('两个委派合并通知的单条结论不作为分别完成的证据', as
 
 test('甲独立完成时乙仍在运行，仅跳过甲的旧进度', async () => {
   assert.deepEqual(await parallelRecovery('running'), ['结论甲', '共同', '进度乙']);
+});
+
+test('恢复旧群只改名一次，跳过关闭会话并保留手工标题和原记录', async () => {
+  const prefix = 'room-' + hash(bot.id, 'a') + '-';
+  const old = {
+    group: true,
+    target: '12345678abc',
+    title: '企业微信-群聊-12345678',
+    jobs: [],
+    seen: ['before'],
+    sent: ['ok'],
+  };
+  const rooms = new Map(['closed', 'manual', 'alias', 'auto'].map((id) => [prefix + id, { ...old, id, key: id }]));
+  const alias = rooms.get(prefix + 'alias');
+  alias.alias = '产品-组';
+  alias.title = '企业微信-产品-组-12345678';
+  const renamed = [];
+  const call = async (...args) => {
+    if (args[0] === 'bot')
+      return {
+        chats: [...rooms.values()].map((r) => ({
+          id: r.id,
+          closed: r.id === 'closed',
+          title: r.id === 'manual' ? '手动名称' : r.title,
+        })),
+      };
+    renamed.push(args);
+  };
+  const start = () =>
+    bridge({
+      bot,
+      account: 'a',
+      storage: { get: (k) => structuredClone(rooms.get(k)), set: (k, v) => rooms.set(k, v), keys: () => rooms.keys() },
+      ensure: (b, r, _, previous) => ensureRoom(b, r, call, previous),
+    });
+  await start().restore();
+  const next = start();
+  await next.restore();
+  assert.deepEqual(
+    renamed,
+    [
+      ['manual', '手动名称'],
+      ['alias', '产品-组'],
+      ['auto', '群聊'],
+    ].map(([id, name]) => ['chat', 'rename', '--session', id, '--name', '企业微信-' + name + '-678abc']),
+  );
+  assert.deepEqual(rooms.get(prefix + 'auto'), {
+    ...old,
+    key: 'auto',
+    id: 'auto',
+    title: '企业微信-群聊-678abc',
+    named: '企业微信-群聊-678abc',
+  });
+  assert.equal(rooms.get(prefix + 'closed').title, old.title);
+  assert.equal(rooms.get(prefix + 'manual').alias, '手动名称');
+  assert.equal((await next.groups()).find((x) => x.value === 'alias').label, '企业微信-产品-组-678abc');
 });

@@ -1,7 +1,7 @@
 import { draw } from './openers.mjs';
 import { deliveryHistory } from './history.mjs';
 import { randomUUID } from 'node:crypto';
-import { hash, ensureRoom, sendNow, route, outputs } from './session.mjs';
+import { hash, groupTitle, migratedRoom, ensureRoom, sendNow, route, outputs } from './session.mjs';
 import { images, prompt, upload, attachment, checksum } from './media.mjs';
 export function split(text) {
   const result = [];
@@ -157,7 +157,17 @@ export function bridge({
   async function restore() {
     for (const key of await storage.keys())
       if (key.startsWith(prefix)) {
-        const r = await storage.get(key);
+        let r = await storage.get(key);
+        const update = migratedRoom(r);
+        if (update && alive()) {
+          try {
+            await ensure(bot, update, undefined, r.named || r.title);
+            await save(update);
+            r = update;
+          } catch {
+            log('warn', 'room.rename_failed', { room: r.key });
+          }
+        }
         if (r.jobs.length || r.outbox?.length) {
           for (const item of r.outbox || []) {
             if (item.inFlight || (r.unknown && item === r.outbox[0])) {
@@ -584,7 +594,7 @@ export function bridge({
     for (const key of await storage.keys())
       if (key.startsWith(prefix)) {
         const room = await storage.get(key);
-        if (room.group) list.push({ label: room.title + ' · ' + room.target.slice(-4), value: room.key });
+        if (room.group) list.push({ label: room.title, value: room.key });
       }
     return list;
   }
@@ -597,7 +607,7 @@ export function bridge({
         .trim()
         .replace(/[\r\n]/g, ' ')
         .slice(0, 70);
-      r.title = '企业微信-' + r.alias + '-' + r.target.slice(0, 8);
+      r.title = groupTitle(r.alias, r.target);
       await ensure(bot, r);
       await save(r);
     });
