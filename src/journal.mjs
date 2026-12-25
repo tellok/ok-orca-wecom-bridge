@@ -21,7 +21,12 @@ export async function journal(id, after = 0) {
     CASE WHEN message_role='user' THEN json_extract(payload_json,'$.body.from') END as origin,
     CASE WHEN kind='agent-start' THEN json_extract(payload_json,'$.body.dispatchId') END as dispatch,
     CASE WHEN kind='agent-start' THEN json_extract(payload_json,'$.body.worker.party') END as worker,
-    CASE WHEN kind='agent-start' THEN json_extract(payload_json,'$.observedAt') END as observed,
+    json_extract(payload_json,'$.observedAt') as observed,
+    CASE WHEN kind='tool-call' AND lifecycle_state='completed' AND json_extract(payload_json,'$.body.name')='shell'
+      AND instr(json_extract(payload_json,'$.body.input.command'),'orchestration send')>0
+      THEN substr(json_extract(payload_json,'$.body.input.command'),1,512) END as command,
+    CASE WHEN kind='tool-call' AND lifecycle_state='completed'
+      THEN substr(json_extract(payload_json,'$.body.output.head'),1,256) END as receipt,
     CASE WHEN kind='turn' THEN json_extract(payload_json,'$.body.startedAt') END as started,
     CASE WHEN kind='turn' THEN json_extract(payload_json,'$.body.completedAt') END as ended
     FROM journal_items WHERE session_id='${id}' AND ordinal>=${after} AND root=1 AND hidden=0 AND subagent_row=0
@@ -31,7 +36,7 @@ export async function journal(id, after = 0) {
     maxBuffer: 32e6,
     timeout: 8000,
   });
-  return JSON.parse(stdout || '[]').map((row) => ({
+  const rows = JSON.parse(stdout || '[]').map((row) => ({
     ...row,
     origin: JSON.parse(row.origin || 'null'),
     worker: JSON.parse(row.worker || 'null'),
@@ -40,4 +45,56 @@ export async function journal(id, after = 0) {
       .map((b) => b.text)
       .join(''),
   }));
+  await correlateSends(rows, id, join(homedir(), 'Library/Application Support/orca/orchestration.db'));
+  return rows;
+}
+
+// A CLI follow-up can create a dispatch or post a message to a running one.
+// Tool output is only a lookup key. Verify ownership independently in Orca.
+export async function correlateSends(rows, session, db) {
+  if (!/^[a-f0-9-]{36}$/i.test(session)) throw Error('无效会话');
+  const candidates = [];
+  for (const row of rows) {
+    const { command, receipt } = row;
+    delete row.command;
+    delete row.receipt;
+    if (row.kind !== 'tool-call' || row.state !== 'completed' || !row.parent || !command) continue;
+    const target = command.match(/\borchestration send\s+--to(?:=|\s+)['"]*dispatch:(ctx_[a-z0-9]+)(?=['"\s]|$)/i)?.[1];
+    if (!target) continue;
+    const follow = receipt?.match(/^delivery=follow_up followUpOf=(ctx_[a-z0-9]+) dispatchId=(ctx_[a-z0-9]+)\s/i);
+    const message = receipt?.match(/^messageId=(msg_[a-z0-9]+)\s*$/i)?.[1];
+    if (follow?.[1] === target || message)
+      candidates.push({ row, target, dispatch: message ? target : follow[2], message });
+  }
+  if (!candidates.length) return;
+  const ids = new Set(candidates.map((c) => "'" + c.dispatch + "'"));
+  const messages = candidates.filter((c) => c.message).map((c) => "'" + c.message + "'");
+  const sql = `SELECT d.id,d.assignee_handle as address,d.assignee_orca_session_id as child,
+    d.follow_up_of_dispatch_id as previous,strftime('%s',d.created_at)*1000 as created,
+    m.id as message,strftime('%s',m.created_at)*1000 as sent
+    FROM dispatch_contexts d LEFT JOIN messages m ON m.to_handle='dispatch:'||d.id
+    AND m.from_handle='orca_session_id:${session}' AND m.id IN (${messages.join(',') || 'NULL'})
+    WHERE d.creator_orca_session_id='${session}' AND d.id IN (${[...ids].join(',')})`;
+  const { stdout } = await run('/usr/bin/sqlite3', ['-readonly', '-json', '-cmd', '.timeout 2000', db, sql], {
+    timeout: 8000,
+    maxBuffer: 8e6,
+  });
+  const records = JSON.parse(stdout || '[]');
+  const turns = new Map(rows.filter((r) => r.kind === 'turn').map((r) => [r.id, r]));
+  for (const { row, target, dispatch, message } of candidates) {
+    const turn = turns.get(row.parent);
+    const record = records.find((r) => r.id === dispatch && (message ? r.message === message : r.previous === target));
+    if (!turn || !record?.address || !record.child) continue;
+    const at = message ? record.sent : record.created;
+    // SQLite stores creation times to whole seconds.
+    if (
+      !Number.isFinite(at) ||
+      !Number.isFinite(turn.started) ||
+      !Number.isFinite(row.observed) ||
+      at + 999 < Math.max(turn.started, row.observed) ||
+      at > (turn.ended ?? Date.now())
+    )
+      continue;
+    row.followUp = { dispatch, worker: { address: record.address, orcaSessionId: record.child } };
+  }
 }
