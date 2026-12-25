@@ -1,9 +1,9 @@
 {
-  "source": "0bf01ff7082c9f834ea77ff5443a041d7848aa0a",
+  "source": "eb21e6add51a907a4a69928463bb0ea170023839",
   "name": "ok-orca-wecom-bridge",
-  "oldVersion": "0.7.4",
-  "newVersion": "0.8.0",
+  "oldVersion": "0.8.0",
+  "newVersion": "1.0.0",
   "changesets": [
-    "group-notifications"
+    "session-delivery"
   ]
 }

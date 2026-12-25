@@ -1,5 +1,11 @@
 # ok-orca-wecom-bridge
 
+## 1.0.0
+
+### Major Changes
+
+- eb21e6a: 统一四个会话发送工具，移除消息令牌、独立通知工具和补发，保留按群定时回传，升级需空闲时同步更新插件和 MCP 工具，旧待发项不再投递。
+
 ## 0.8.0
 
 ### Minor Changes
