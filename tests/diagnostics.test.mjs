@@ -6,7 +6,7 @@ import { diagnostics } from '../src/diagnostics.mjs';
 import { observeConnection } from '../src/worker.mjs';
 import { bridge } from '../src/delivery.mjs';
 import { sendNow } from '../src/session.mjs';
-import { history } from '../src/history.mjs';
+import { accepted } from './receipt.mjs';
 
 const key = 'diagnosticLevel';
 function host() {
@@ -117,25 +117,17 @@ test('连续输入即时转交、去重与回执不明可脱敏追踪', async ()
     ensure: async (_, room) => {
       room.id = 'private-session';
     },
-    prepare: async (_, b, t) => '[wecom:' + t + '] ' + b.msgid,
+    prepare: async (_, b, t) => 'private-' + t,
     send: (id, text) =>
       sendNow(id, text, (...args) => {
         calls.push(args);
-        return calls.length === 1 ? { requestId: 'private-request' } : {};
+        return accepted(id, 'u' + calls.length);
       }),
-    read: (id, after, jobs, call, _, report) =>
-      history(
-        id,
-        after,
-        jobs,
-        call,
-        async () => [
-          { id: 'u', role: 'user', text: calls[0][4], ordinal: 1 },
-          { id: 't', kind: 'turn', opener: 'u', state: 'completed', ordinal: 2 },
-          { kind: 'message', id: 'm', parent: 't', role: 'assistant', text: 'private-reply', ordinal: 3 },
-        ],
-        report,
-      ),
+    read: async () => [
+      { id: 'orca:u1', role: 'user', text: calls[0][4], ordinal: 1 },
+      { id: 't', kind: 'turn', opener: 'orca:u1', state: 'completed', ordinal: 2 },
+      { kind: 'message', id: 'm', parent: 't', role: 'assistant', text: 'private-reply', ordinal: 3 },
+    ],
     files: async () => [],
     ws: {
       sendMessage: async () => {
@@ -157,13 +149,12 @@ test('连续输入即时转交、去重与回执不明可脱敏追踪', async ()
   const submitted = events('agent.submitted');
   assert.deepEqual(
     submitted.map((l) => l.receipt),
-    [true, false],
+    [true, true],
   );
   assert.notEqual(submitted[0].trace, submitted[1].trace);
-  assert.equal(events('history.fallback.multiple').length, 1);
+  assert.equal(events('history.matched').length, 1);
   assert.equal(events('outbox.unknown')[0].trace, submitted[0].trace);
-  assert.equal(events('delivery.paused').length, 1);
-  assert.equal(r.unknown().length, 1);
+  assert.equal(events('outbox.unknown').length, 1);
   const log = JSON.stringify(h.lines);
   assert.doesNotMatch(log, /private|ack timeout/);
   assert.ok(!log.includes(calls[0][4].slice(7, 43)));

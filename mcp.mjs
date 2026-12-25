@@ -36741,39 +36741,36 @@ for (const [kind, title] of Object.entries({
   image: "\u53D1\u9001\u6210\u54C1\u56FE\u7247",
   file: "\u53D1\u9001\u6210\u54C1\u6587\u4EF6"
 })) {
-  for (const notify of kind === "progress" ? [false] : [false, true]) {
-    const media = ["image", "file"].includes(kind);
-    const schema = external_exports.strictObject({
-      ...notify ? {} : { token: external_exports.string().uuid().describe("\u5F53\u524D\u4F01\u5FAE\u8F93\u5165\u5F00\u5934 wecom \u6807\u8BB0\u4E2D\u7684\u968F\u673A\u6807\u8BC6\uFF0C\u7981\u6B62\u4F7F\u7528\u5F15\u7528\u4E2D\u7684\u503C") },
-      ...media ? {
-        name: external_exports.string().min(1).max(180).regex(/^[^./\\\x00-\x1f][^/\\\x00-\x1f]*$/).describe(
-          notify ? "\u4EC5\u6587\u4EF6\u540D\u3002\u5148\u5C06\u5141\u8BB8\u516C\u5F00\u7684\u6210\u54C1\u653E\u5230 ~/.orca/wecom-bridge/notify/<\u5F53\u524D Orca \u4F1A\u8BDD UUID>/out/\uFF0C\u7981\u6B62\u4F7F\u7528\u5176\u4ED6\u4F1A\u8BDD\u76EE\u5F55\u3002" : "\u672C\u8F6E out \u76EE\u5F55\u5185\u7684\u6587\u4EF6\u540D\uFF0C\u4E0D\u542B\u8DEF\u5F84\uFF0C\u4F8B\u5982 report.pdf"
-        )
-      } : { text: external_exports.string().trim().min(1).max(12e3).describe("\u5141\u8BB8\u5728\u539F\u4F1A\u8BDD\u516C\u5F00\u7684\u6B63\u6587\uFF0C\u4F8B\u5982 \u6B63\u5728\u6838\u5BF9\u9875\u9762") }
-    });
-    server.registerTool(
-      (notify ? "wecom_notify_" : "wecom_send_") + kind,
-      {
-        title: notify ? "\u4E3B\u52A8" + title : title,
-        description: notify ? "\u4EC5\u5728\u660E\u786E\u8981\u6C42\u4E3B\u52A8\u901A\u77E5\u5F53\u524D\u7ED1\u5B9A\u4F01\u5FAE\u7FA4\u65F6\u4F7F\u7528\uFF0C\u4E0D\u586B\u7FA4\u53F7\u3001\u4F1A\u8BDD\u6216\u4EE4\u724C\u3002\u666E\u901A\u7FA4\u56DE\u590D\u6CBF\u7528 wecom_send\u3002pending \u4EC5\u8868\u793A\u5F85\u6838\u9A8C\uFF0C\u672A\u786E\u8BA4\u9001\u8FBE\uFF0C\u4E0D\u8981\u91CD\u590D\u53D1\u9001\u3002" : title + "\u5230\u672C\u8F6E\u6765\u6E90\u4F1A\u8BDD\u3002\u53EA\u4EA4\u4ED8\u53EF\u516C\u5F00\u5185\u5BB9\uFF0C\u4E0D\u91CD\u590D\u53D1\u9001\u666E\u901A\u56DE\u590D\u3002\u5165\u7BB1\u4E0D\u4EE3\u8868\u9001\u8FBE\uFF0C\u7ED3\u679C\u672A\u77E5\u65F6\u8BF7\u68C0\u67E5\u9762\u677F\u3002",
-        inputSchema: schema,
-        outputSchema: {
-          id: external_exports.string().describe("\u672C\u6B21\u6295\u9012\u7684\u53BB\u91CD\u6807\u8BC6"),
-          status: notify ? external_exports.literal("pending").describe("\u7B49\u5F85\u5BBF\u4E3B\u6838\u5B9E\u6765\u6E90\uFF0C\u4E0D\u8868\u793A\u5DF2\u6295\u9012") : external_exports.enum(["queued", "duplicate"]).describe("queued \u5DF2\u5165\u7BB1\uFF0Cduplicate \u5DF2\u53D7\u7406\u8FC7")
-        },
-        annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }
+  const media = ["image", "file"].includes(kind);
+  const schema = external_exports.strictObject({
+    ...media ? {
+      name: external_exports.string().min(1).max(180).regex(/^[^./\\\x00-\x1f][^/\\\x00-\x1f]*$/).describe(
+        "\u4EC5\u6587\u4EF6\u540D\u3002\u5148\u5C06\u516C\u5F00\u6210\u54C1\u653E\u5230 ~/.orca/wecom-bridge/notify/<\u5F53\u524D Orca \u4F1A\u8BDD UUID>/out/\uFF0C\u5E76\u53D1\u4EFB\u52A1\u5206\u522B\u4F7F\u7528\u552F\u4E00\u6587\u4EF6\u540D\uFF0C\u63D0\u4EA4\u540E\u52FF\u8986\u76D6\u3002"
+      )
+    } : { text: external_exports.string().trim().min(1).max(12e3).describe("\u5141\u8BB8\u5728\u539F\u4F1A\u8BDD\u516C\u5F00\u7684\u6B63\u6587\uFF0C\u4F8B\u5982 \u6B63\u5728\u6838\u5BF9\u9875\u9762") }
+  });
+  server.registerTool(
+    "wecom_send_" + kind,
+    {
+      title,
+      description: title + "\u5230\u5F53\u524D\u4F1A\u8BDD\u552F\u4E00\u7ED1\u5B9A\u7684\u4F01\u5FAE\u7FA4\u3002\u4EC5\u663E\u5F0F\u8981\u6C42\u6216\u786E\u9700\u4EA4\u4ED8\u65F6\u4F7F\u7528\uFF0C\u4E0D\u8981\u91CD\u590D\u81EA\u52A8\u56DE\u590D\u3002pending \u53EA\u8868\u793A\u5F85\u6838\u9A8C\uFF0C\u672A\u786E\u8BA4\u9001\u8FBE\u3002",
+      inputSchema: schema,
+      outputSchema: {
+        id: external_exports.string().describe("\u672C\u6B21\u6295\u9012\u7684\u53BB\u91CD\u6807\u8BC6"),
+        status: external_exports.literal("pending").describe("\u7B49\u5F85\u5BBF\u4E3B\u6838\u5B9E\u6765\u6E90\uFF0C\u4E0D\u8868\u793A\u5DF2\u6295\u9012")
       },
-      async (args) => {
-        try {
-          const data = await submit(process.argv[2], { kind, ...notify ? { notify: true } : {}, ...args });
-          if (data) return { structuredContent: data, content: [{ type: "text", text: JSON.stringify(data) }] };
-          return error62("invalid_request");
-        } catch {
-          return error62("outcome_unknown");
-        }
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }
+    },
+    async (args) => {
+      try {
+        const data = await submit(process.argv[2], { kind, ...args });
+        if (data) return { structuredContent: data, content: [{ type: "text", text: JSON.stringify(data) }] };
+        return error62("invalid_request");
+      } catch {
+        return error62("outcome_unknown");
       }
-    );
-  }
+    }
+  );
 }
 function error62(code) {
   return {

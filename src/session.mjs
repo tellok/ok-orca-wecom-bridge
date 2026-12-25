@@ -163,8 +163,8 @@ function workerNotices(row, pending) {
   return matches;
 }
 
-export function outputs(rows, tokens, scheduledOpeners = []) {
-  const prompts = new Map(scheduledOpeners),
+export function outputs(rows, inputs) {
+  const prompts = new Map(inputs),
     turns = new Map(),
     pending = new Map(),
     replies = new Map(),
@@ -184,20 +184,19 @@ export function outputs(rows, tokens, scheduledOpeners = []) {
         const tasks = workerNotices(row, pending);
         if (tasks.length) replies.set(row.id, tasks);
       } else {
-        const token = tokens.find((t) => row.text.startsWith('[wecom:' + t + ']'));
-        if (!token && row.parent && turns.has(row.parent) && !openers.has(row.id))
-          turns.get(row.parent).privateInput = true;
-        if (token) {
-          prompts.set(row.id, token);
+        const taskId = prompts.get(row.id);
+        const target = row.parent ? turns.get(row.parent) : current;
+        if (!taskId && target && !openers.has(row.id)) target.privateInput = true;
+        if (taskId) {
           // Older records may omit the parent. Require an adjacent reply
           // from this direct turn and exclude inputs opening their own turn.
           const next = rows[index + 1];
           const adjacent = !row.parent && current && next?.role === 'assistant' && next.parent === current.id;
           const parent = adjacent ? current : turns.get(row.parent);
-          if (parent && !parent.continuation && !openers.has(row.id) && !parent.owners.has(token)) {
-            parent.owners.add(token);
-            inline.add(token);
-            segments.set(parent.id, { token, owners: new Set([token]) });
+          if (parent && !parent.continuation && !openers.has(row.id) && !parent.owners.has(taskId)) {
+            parent.owners.add(taskId);
+            inline.add(taskId);
+            segments.set(parent.id, { taskId, owners: new Set([taskId]) });
           }
         }
       }
@@ -205,12 +204,12 @@ export function outputs(rows, tokens, scheduledOpeners = []) {
     if (row.kind === 'turn') {
       current = undefined;
       const tasks = replies.get(row.opener);
-      const token = prompts.get(row.opener) ?? tasks?.[0].task.token;
-      if (!token) continue;
-      const owners = tasks ? new Set(tasks.flatMap(({ task }) => [...task.tokens])) : new Set([token]);
+      const taskId = prompts.get(row.opener) ?? tasks?.[0].task.taskId;
+      if (!taskId) continue;
+      const owners = tasks ? new Set(tasks.flatMap(({ task }) => [...task.taskIds])) : new Set([taskId]);
       current = {
         ...row,
-        token,
+        taskId,
         owners,
         dispatches: [...new Set((tasks || []).map((m) => m.task.dispatch))],
         spawned: new Set(),
@@ -219,14 +218,14 @@ export function outputs(rows, tokens, scheduledOpeners = []) {
         progress: tasks?.some((m) => !m.terminal),
       };
       turns.set(row.id, current);
-      segments.set(row.id, { token, owners: new Set(owners) });
+      segments.set(row.id, { taskId, owners: new Set(owners) });
       // A notice may arrive before its turn. Keep waiting until the turn exists.
       for (const { task, terminal } of tasks || []) {
         if (terminal) pending.delete(task.dispatch);
-        else for (const owner of owners) task.tokens.add(owner);
+        else for (const owner of owners) task.taskIds.add(owner);
       }
     }
-    if (row.role === 'assistant') authors.set(row, segments.get(row.parent)?.token);
+    if (row.role === 'assistant') authors.set(row, segments.get(row.parent)?.taskId);
     if (row.kind === 'tool-call' && row.followUp) {
       const owner = turns.get(row.parent);
       if (!owner || owner.privateInput) continue;
@@ -234,9 +233,9 @@ export function outputs(rows, tokens, scheduledOpeners = []) {
       const { dispatch, worker } = row.followUp;
       owner.spawned.add(dispatch);
       const task = pending.get(dispatch);
-      if (!task) pending.set(dispatch, { dispatch, worker, token: segment.token, tokens: new Set(segment.owners) });
+      if (!task) pending.set(dispatch, { dispatch, worker, taskId: segment.taskId, taskIds: new Set(segment.owners) });
       else if (task.worker.address === worker.address && task.worker.orcaSessionId === worker.orcaSessionId)
-        for (const token of segment.owners) task.tokens.add(token);
+        for (const taskId of segment.owners) task.taskIds.add(taskId);
     }
     if (row.kind === 'agent-start') {
       // Thread-scoped starts lack a parent. Require both ordering and a time match.
@@ -257,8 +256,8 @@ export function outputs(rows, tokens, scheduledOpeners = []) {
         pending.set(row.dispatch, {
           dispatch: row.dispatch,
           worker: row.worker,
-          token: segments.get(owner.id).token,
-          tokens: new Set(segments.get(owner.id).owners),
+          taskId: segments.get(owner.id).taskId,
+          taskIds: new Set(segments.get(owner.id).owners),
         });
     }
   }
@@ -268,12 +267,12 @@ export function outputs(rows, tokens, scheduledOpeners = []) {
     if (row.text.trim() === 'Viewed image') continue;
     // A later item seals earlier prose. Never publish an in-progress tail.
     if (turn.state === 'completed' || tails.get(turn.id) > row.ordinal)
-      result.push({ ...row, token: authors.get(row) ?? turn.token });
+      result.push({ ...row, taskId: authors.get(row) ?? turn.taskId });
   }
   return {
     result,
     inline,
     turns: [...turns.values()],
-    waiting: new Set([...pending.values()].flatMap((t) => [...t.tokens])),
+    waiting: new Set([...pending.values()].flatMap((t) => [...t.taskIds])),
   };
 }

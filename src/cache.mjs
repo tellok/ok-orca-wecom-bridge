@@ -20,11 +20,11 @@ async function directory(path) {
   return s;
 }
 // Treat an input and its derived files as one eviction unit. Never recursively delete a tree.
-async function inspect(root, token) {
-  const path = join(root, token);
+async function inspect(root, taskId) {
+  const path = join(root, taskId);
   const dir = await directory(path);
   if (!dir) return;
-  const entry = { path, token, used: dir.mtimeMs, files: [], size: 0 };
+  const entry = { path, taskId, used: dir.mtimeMs, files: [], size: 0 };
   for (const [folder, allowed] of [
     [path, input],
     [join(path, 'out'), output],
@@ -64,7 +64,7 @@ export async function mediaCache(root, storage) {
   for (const id of await storage.keys()) {
     if (!id.startsWith('room-')) continue;
     const room = await storage.get(id);
-    for (const item of [...(room?.jobs || []), ...(room?.outbox || [])]) if (item.token) pinned.add(item.token);
+    for (const item of [...(room?.jobs || []), ...(room?.outbox || [])]) if (item.taskId) pinned.add(item.taskId);
   }
   await mkdir(root, { recursive: true, mode: 0o700 });
   await directory(root);
@@ -85,7 +85,7 @@ export async function mediaCache(root, storage) {
       if (!row) continue;
       entries.push(row);
       bytes += row.size;
-      if (pinned.has(row.token)) protectedBytes += row.size;
+      if (pinned.has(row.taskId)) protectedBytes += row.size;
     }
     return { entries, bytes, protectedBytes, limit };
   }
@@ -94,8 +94,8 @@ export async function mediaCache(root, storage) {
     const budget = limit * MiB - extra;
     if (extra && data.protectedBytes > budget) throw new CacheFull();
     let changed = false;
-    for (const row of data.entries.sort((a, b) => a.used - b.used || a.token.localeCompare(b.token))) {
-      if (pinned.has(row.token) || (row.size && data.bytes <= budget)) continue;
+    for (const row of data.entries.sort((a, b) => a.used - b.used || a.taskId.localeCompare(b.taskId))) {
+      if (pinned.has(row.taskId) || (row.size && data.bytes <= budget)) continue;
       await evict(row);
       data.bytes -= row.size;
       changed = true;
@@ -106,12 +106,12 @@ export async function mediaCache(root, storage) {
   }
   await trim();
   return {
-    pin(token) {
-      pinned.add(token);
+    pin(taskId) {
+      pinned.add(taskId);
     },
-    release(tokens) {
+    release(taskIds) {
       return serial(async () => {
-        for (const t of tokens) {
+        for (const t of taskIds) {
           if (!uuid.test(t)) continue;
           const path = join(root, t);
           if (await directory(path)) {
@@ -123,12 +123,12 @@ export async function mediaCache(root, storage) {
         return trim();
       });
     },
-    write(token, path, buffer) {
+    write(taskId, path, buffer) {
       return serial(async () => {
         if (
-          !uuid.test(token) ||
-          !pinned.has(token) ||
-          dirname(path) !== join(root, token) ||
+          !uuid.test(taskId) ||
+          !pinned.has(taskId) ||
+          dirname(path) !== join(root, taskId) ||
           !input.test(path.slice(dirname(path).length + 1)) ||
           !(await directory(dirname(path)))
         )
