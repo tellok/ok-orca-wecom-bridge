@@ -1,5 +1,11 @@
 # ok-orca-wecom-bridge
 
+## 0.7.2
+
+### Patch Changes
+
+- 0641e83: 群会话和插件面板统一显示群 ID 末六位，自动更新已有群标题并保留手动群名和历史。
+
 ## 0.7.1
 
 ### Patch Changes

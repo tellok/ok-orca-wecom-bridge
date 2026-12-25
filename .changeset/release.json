@@ -1,9 +1,9 @@
 {
-  "source": "745dca37a5578aec75db001369f157663844e6da",
+  "source": "0641e839e9864aaa39aab1fab4141c7d393c9d27",
   "name": "ok-orca-wecom-bridge",
-  "oldVersion": "0.7.0",
-  "newVersion": "0.7.1",
+  "oldVersion": "0.7.1",
+  "newVersion": "0.7.2",
   "changesets": [
-    "repair-outbox-and-vary-ack"
+    "group-titles"
   ]
 }
