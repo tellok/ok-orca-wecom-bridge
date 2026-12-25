@@ -1,9 +1,9 @@
 {
-  "source": "d4e07a7bf86227b08c964360ed08ef9d42d4a10c",
+  "source": "0c33d4a38483be867c78778c94c8f6ca3be3f515",
   "name": "ok-orca-wecom-bridge",
-  "oldVersion": "0.6.3",
-  "newVersion": "0.6.4",
+  "oldVersion": "0.6.4",
+  "newVersion": "0.6.5",
   "changesets": [
-    "relay-worker-progress"
+    "isolate-attachment-scan"
   ]
 }
