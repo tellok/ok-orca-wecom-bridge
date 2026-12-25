@@ -262,7 +262,11 @@ export function bridge({
         log('debug', 'delegation.waiting', { room: r.key, token: job.token });
       }
       for (const turn of turns)
-        if (turn.continuation) log('debug', 'delegation.matched', { room: r.key, token: turn.token });
+        if (turn.continuation)
+          log('debug', turn.progress ? 'delegation.progress' : 'delegation.matched', {
+            room: r.key,
+            token: turn.token,
+          });
       const last = turns.at(-1);
       const finished =
         last && turns.every((t) => ['completed', 'failed', 'cancelled', 'interrupted'].includes(t.state));

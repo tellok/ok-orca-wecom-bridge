@@ -45,7 +45,9 @@ export async function journal(id, after = 0) {
       .map((b) => b.text)
       .join(''),
   }));
-  await correlateSends(rows, id, join(homedir(), 'Library/Application Support/orca/orchestration.db'));
+  const dispatchDb = join(homedir(), 'Library/Application Support/orca/orchestration.db');
+  await correlateSends(rows, id, dispatchDb);
+  await correlateMail(rows, id, dispatchDb);
   return rows;
 }
 
@@ -61,7 +63,9 @@ export async function correlateSends(rows, session, db) {
     if (row.kind !== 'tool-call' || row.state !== 'completed' || !row.parent || !command) continue;
     const target = command.match(/\borchestration send\s+--to(?:=|\s+)['"]*dispatch:(ctx_[a-z0-9]+)(?=['"\s]|$)/i)?.[1];
     if (!target) continue;
-    const follow = receipt?.match(/^delivery=follow_up followUpOf=(ctx_[a-z0-9]+) dispatchId=(ctx_[a-z0-9]+)\s/i);
+    const follow = receipt?.match(
+      /^delivery=(?:follow_up|reopened) followUpOf=(ctx_[a-z0-9]+) dispatchId=(ctx_[a-z0-9]+)\s/i,
+    );
     const message = receipt?.match(/^messageId=(msg_[a-z0-9]+)\s*$/i)?.[1];
     if (follow?.[1] === target || message)
       candidates.push({ row, target, dispatch: message ? target : follow[2], message });
@@ -96,5 +100,57 @@ export async function correlateSends(rows, session, db) {
     )
       continue;
     row.followUp = { dispatch, worker: { address: record.address, orcaSessionId: record.child } };
+  }
+}
+
+// Status mail has no payload. Use the host's provenance, never a dispatch ID
+// found in the subject, body or a worker-supplied status payload.
+export async function correlateMail(rows, session, db) {
+  if (!/^[a-f0-9-]{36}$/i.test(session)) throw Error('无效会话');
+  const notices = rows.filter(
+    (r) =>
+      r.role === 'user' &&
+      r.origin?.kind === 'agent' &&
+      r.origin.orchestration?.message === 'mail-notice' &&
+      Array.isArray(r.origin.orchestration.messages),
+  );
+  const ids = [
+    ...new Set(
+      notices
+        .flatMap((row) => row.origin.orchestration.messages.map((m) => m?.messageId))
+        .filter((id) => typeof id === 'string' && /^msg_[a-z0-9_-]{1,128}$/i.test(id)),
+    ),
+  ];
+  const records = new Map();
+  for (let i = 0; i < ids.length; i += 250) {
+    const keys = ids
+      .slice(i, i + 250)
+      .map((id) => "'" + id + "'")
+      .join(',');
+    const sql = `SELECT m.id,m.type,m.run_id as run,m.from_handle as sender,d.assignee_handle as address,m.to_handle as mailbox,
+      d.id as dispatch,d.assignee_orca_session_id as child
+      FROM messages m JOIN message_dispatch_provenance p ON p.message_id=m.id
+      JOIN dispatch_contexts d ON d.id=p.dispatch_id AND d.run_id=m.run_id
+      WHERE m.id IN (${keys}) AND d.creator_orca_session_id='${session}'
+      AND (m.from_handle=d.assignee_handle OR m.from_handle='dispatch:'||d.id) AND m.to_handle='run:'||d.run_id`;
+    const { stdout } = await run('/usr/bin/sqlite3', ['-readonly', '-json', '-cmd', '.timeout 2000', db, sql], {
+      timeout: 8000,
+      maxBuffer: 2e6,
+    });
+    for (const record of JSON.parse(stdout || '[]')) records.set(record.id, record);
+  }
+  for (const row of notices) {
+    const { mailbox, messages } = row.origin.orchestration;
+    row.mail = messages.map((message) => {
+      const record = records.get(message?.messageId);
+      if (
+        !record?.child ||
+        record.run !== message.runId ||
+        record.sender !== message.from ||
+        record.mailbox !== mailbox
+      )
+        return null;
+      return record;
+    });
   }
 }
