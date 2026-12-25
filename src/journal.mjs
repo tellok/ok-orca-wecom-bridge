@@ -27,6 +27,7 @@ export async function journal(id, after = 0) {
       THEN substr(json_extract(payload_json,'$.body.input.command'),1,512) END as command,
     CASE WHEN kind='tool-call' AND lifecycle_state='completed'
       THEN substr(json_extract(payload_json,'$.body.output.head'),1,256) END as receipt,
+    CASE WHEN kind='turn' THEN json_extract(payload_json,'$.body.outcome') END as outcome,
     CASE WHEN kind='turn' THEN json_extract(payload_json,'$.body.startedAt') END as started,
     CASE WHEN kind='turn' THEN json_extract(payload_json,'$.body.completedAt') END as ended
     FROM journal_items WHERE session_id='${id}' AND ordinal>=${after} AND root=1 AND hidden=0 AND subagent_row=0

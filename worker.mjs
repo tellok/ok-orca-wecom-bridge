@@ -28835,7 +28835,7 @@ function workerNotices(row, pending) {
     const record = row.mail?.[index];
     if (message.messageId && (!record || record.id !== message.messageId)) return [];
     const terminal = !record || record.type === "worker_done";
-    let task;
+    let task, outcome;
     if (terminal) {
       const span = message.content?.payload;
       if (!Array.isArray(span) || span.length !== 2 || !span.every(Number.isSafeInteger) || span[0] < 0 || span[1] <= span[0] || span[1] > row.text.length)
@@ -28848,6 +28848,7 @@ function workerNotices(row, pending) {
       }
       if (!["succeeded", "failed", "cancelled", "interrupted"].includes(payload?.outcome)) return [];
       if (record && record.dispatch !== payload.dispatchId) return [];
+      outcome = payload.outcome;
       task = pending.get(payload.dispatchId);
     } else {
       task = pending.get(record.dispatch);
@@ -28859,7 +28860,7 @@ function workerNotices(row, pending) {
       (s) => (s?.relation === "worker" || alias && s?.relation == null) && s?.party?.address === message.from && s.party.orcaSessionId === task.worker.orcaSessionId
     ))
       return [];
-    matches.push({ task, terminal });
+    matches.push({ task, terminal, outcome });
   }
   return matches;
 }
@@ -28883,7 +28884,14 @@ function outputs(rows, tokens) {
       const token = prompts.get(row.opener) ?? tasks?.[0].task.token;
       if (!token) continue;
       const owners = tasks ? new Set(tasks.flatMap(({ task }) => [...task.tokens])) : /* @__PURE__ */ new Set([token]);
-      current = { ...row, token, owners, continuation: !!tasks, progress: tasks?.some((m) => !m.terminal) };
+      current = {
+        ...row,
+        token,
+        owners,
+        workerFailed: tasks?.some((m) => m.terminal && m.outcome !== "succeeded"),
+        continuation: !!tasks,
+        progress: tasks?.some((m) => !m.terminal)
+      };
       turns.set(row.id, current);
       for (const { task, terminal } of tasks || []) {
         if (terminal) pending.delete(task.dispatch);
@@ -28947,6 +28955,7 @@ async function journal(id, after = 0) {
       THEN substr(json_extract(payload_json,'$.body.input.command'),1,512) END as command,
     CASE WHEN kind='tool-call' AND lifecycle_state='completed'
       THEN substr(json_extract(payload_json,'$.body.output.head'),1,256) END as receipt,
+    CASE WHEN kind='turn' THEN json_extract(payload_json,'$.body.outcome') END as outcome,
     CASE WHEN kind='turn' THEN json_extract(payload_json,'$.body.startedAt') END as started,
     CASE WHEN kind='turn' THEN json_extract(payload_json,'$.body.completedAt') END as ended
     FROM journal_items WHERE session_id='${id}' AND ordinal>=${after} AND root=1 AND hidden=0 AND subagent_row=0
@@ -29108,6 +29117,32 @@ function split(text) {
   if (chunk) result.push(chunk);
   return result;
 }
+function conclusions(rows, turns, done) {
+  const ids = /* @__PURE__ */ new Set();
+  for (const { token } of done) {
+    const chain = turns.filter((t) => t.owners.has(token));
+    const end = chain.at(-1);
+    if (!end || end.progress || chain.some((t) => t.owners.size !== 1 || t.state !== "completed" || t.outcome !== "success" || t.workerFailed))
+      continue;
+    const tail = rows.findLast((r) => r.parent === end.id);
+    if (tail?.kind === "message" && tail.role === "assistant") ids.add(tail.id);
+  }
+  return ids;
+}
+function recoveryText(item) {
+  const date = new Date(item.start ?? item.time);
+  const stamp = Number.isFinite(date.getTime()) ? date.toLocaleString("sv-SE", { timeZone: "Asia/Shanghai" }).slice(5, 19) : "";
+  const type = item.progress ? "\u8FDB\u5EA6" : item.conclusion ? "\u7ED3\u8BBA" : "\u56DE\u590D";
+  const source2 = item.start ? " \u7684\u8BF7\u6C42" : " \u5165\u7BB1";
+  return "\u3010\u8865\u53D1" + type + "\uFF5C" + stamp + source2 + " \xB7 " + hash(item.token || item.id).slice(0, 6) + "\u3011\n" + item.text;
+}
+function acknowledge(room, item) {
+  if (room.jobs.length) room.sent.push(item.id);
+  for (const entry of room.outbox || []) {
+    if (entry.token === item.token && entry.remaining?.includes(item.id))
+      entry.remaining = entry.remaining.filter((id) => id !== item.id);
+  }
+}
 var post = (ws, target, content) => ws.sendMessage(target, { msgtype: "markdown", markdown: { content } });
 function bridge({
   bot,
@@ -29249,15 +29284,31 @@ function bridge({
     }
     return added.length;
   }
-  async function drain(r) {
+  async function drain(r, failed, deferProgress = false) {
     while (r.outbox?.length) {
-      const item = r.outbox.find(ready);
-      if (!item) break;
+      const available = (x) => ready(x) && (!failed.has(x) || x.remaining?.length === 0);
+      const delayed = (x) => x.progress && (x.attempts || x.recover);
+      const item = r.outbox.find((x) => available(x) && !delayed(x)) ?? (!deferProgress && r.outbox.find(available));
+      if (!item) {
+        if (!deferProgress && [...failed].some((x) => r.outbox.includes(x))) throw Error("\u8FDB\u5EA6\u6295\u9012\u5931\u8D25");
+        break;
+      }
+      if (item.remaining?.length === 0 && delayed(item)) {
+        log("info", "outbox.superseded", { room: r.key, token: item.token });
+        if (r.jobs.length) r.sent.push(item.id);
+        r.outbox.splice(r.outbox.indexOf(item), 1);
+        await save(r);
+        await cleanup(r, [item.token]);
+        continue;
+      }
       if (!alive()) throw Error("\u8FDE\u63A5\u5DF2\u5931\u6548");
       item.attempts = (item.attempts || 0) + 1;
       item.lastAttempt = Date.now();
       const trace = { token: item.token, room: r.key, attempt: item.attempts };
       log("debug", "outbox.sending", trace);
+      const retry = item.attempts > 1 || item.recover;
+      const parts = item.text && retry ? split(recoveryText(item)) : [item.text];
+      item.parts = parts.length;
       item.inFlight = true;
       try {
         await save(r);
@@ -29266,8 +29317,10 @@ function bridge({
         throw e;
       }
       try {
-        if (item.text) await post(ws, r.target, item.text);
-        else await upload(ws, r.target, item.token, item.name, item.kind, item.digest);
+        if (item.text) {
+          if (retry) log("info", "outbox.resending", trace);
+          await post(ws, r.target, parts[item.part || 0]);
+        } else await upload(ws, r.target, item.token, item.name, item.kind, item.digest);
       } catch (e) {
         item.inFlight = false;
         item.unknown = /ack timeout|cancelled|ECONNRESET|socket hang up/i.test(e?.message || "");
@@ -29276,13 +29329,24 @@ function bridge({
           code: e?.code,
           ms: Date.now() - item.lastAttempt
         });
-        if (!item.unknown) throw e;
+        if (!item.unknown) {
+          if (!item.progress) throw e;
+          failed.add(item);
+          await save(r);
+          continue;
+        }
         await save(r);
         log("warn", "delivery.paused", trace);
         continue;
       }
+      if ((item.part || 0) + 1 < item.parts) {
+        item.part = (item.part || 0) + 1;
+        item.inFlight = false;
+        await save(r);
+        continue;
+      }
       log("info", "outbox.sent", { ...trace, ms: Date.now() - item.lastAttempt });
-      if (r.jobs.length) r.sent.push(item.id);
+      acknowledge(r, item);
       r.outbox.splice(r.outbox.indexOf(item), 1);
       for (const j of r.jobs) j.notified = true;
       await save(r);
@@ -29299,7 +29363,14 @@ function bridge({
       let batch;
       if (["text", "progress"].includes(kind) && typeof text === "string" && text.trim() && text.length <= 12e3) {
         const key2 = hash(token, text.trim());
-        batch = split(text.trim()).map((text2, i) => ({ id: hash(key2, 0, i), text: text2, time, token }));
+        batch = split(text.trim()).map((text2, i) => ({
+          id: hash(key2, 0, i),
+          text: text2,
+          time,
+          token,
+          start: job.start,
+          progress: kind === "progress"
+        }));
       } else if (["image", "file"].includes(kind) && typeof name === "string" && name.length <= 180) {
         const digest2 = checksum(await attachment(token, name, kind));
         batch = [{ id: token + name, kind, token, name, digest: digest2, time }];
@@ -29324,7 +29395,8 @@ function bridge({
     let stage = "flush";
     try {
       const jobs = [...r.jobs];
-      await drain(r);
+      const failed = /* @__PURE__ */ new Set();
+      await drain(r, failed, jobs.length > 0);
       if (!jobs.length) {
         errors.delete(r.key);
         return;
@@ -29357,15 +29429,37 @@ function bridge({
         (j) => rows.some((x) => x.role === "user" && x.ordinal <= end && x.text.startsWith("[wecom:" + j.token + "]"))
       );
       const done = settled.filter((j) => !waiting.has(j.token));
+      const finals = conclusions(rows, turns, done);
+      const proofs = /* @__PURE__ */ new Map();
+      const progressTurns = new Set(turns.filter((t) => t.progress).map((t) => t.id));
+      const lastTool = /* @__PURE__ */ new Map();
+      for (const row of rows)
+        if (row.parent && ["tool", "tool-call", "agent-start"].includes(row.kind))
+          lastTool.set(row.parent, row.ordinal);
       const batch = [], counts = /* @__PURE__ */ new Map();
       for (const row of result) {
         const key2 = hash(row.token, row.text.trim());
         const count = counts.get(key2) || 0;
         counts.set(key2, count + 1);
-        if (!count && jobs.some((j) => j.token === row.token && j.echoes?.includes(hash(row.text.trim())))) continue;
-        for (const [i, text] of split(row.text).entries()) {
+        const job = jobs.find((j) => j.token === row.token);
+        const conclusion = finals.has(row.id);
+        const echo = !count && job.echoes?.includes(hash(row.text.trim()));
+        const parts = split(echo ? row.text.trim() : row.text);
+        const ids = parts.map((_, i) => hash(key2, count, i));
+        if (conclusion) proofs.set(row.token, ids);
+        if (echo) continue;
+        for (const [i, text] of parts.entries()) {
           if (!r.sent.includes(row.id + "-" + i))
-            batch.push({ id: hash(key2, count, i), token: row.token, text, time: Date.now() });
+            batch.push({
+              id: ids[i],
+              token: row.token,
+              text,
+              time: Date.now(),
+              start: job.start,
+              recover: job.recover,
+              conclusion,
+              progress: !conclusion && (progressTurns.has(row.parent) || lastTool.get(row.parent) > row.ordinal)
+            });
         }
       }
       let scanError;
@@ -29405,10 +29499,23 @@ function bridge({
         });
       await serial(r.key, async () => {
         stage = "enqueue";
+        const progressIds = new Set(batch.filter((x) => x.progress).map((x) => x.id));
+        for (const item of [...r.outbox || [], ...batch]) {
+          if (progressIds.has(item.id)) item.progress = true;
+          const ids = proofs.get(item.token);
+          if (!ids) continue;
+          if (ids.includes(item.id)) {
+            delete item.remaining;
+            item.progress = false;
+            item.conclusion = true;
+          } else if (item.progress) item.remaining = ids.filter((id) => !r.sent.includes(id));
+        }
+        for (const job of jobs)
+          if (batch.some((x) => x.token === job.token && !r.sent.includes(x.id))) delete job.recover;
         if (batch.length) await enqueue(r, batch);
       });
       stage = "send";
-      await drain(r);
+      await drain(r, failed);
       if (scanError) {
         stage = "attachments";
         throw scanError;
@@ -29439,6 +29546,7 @@ function bridge({
         );
       });
     } catch (error) {
+      if (["history", "outputs", "enqueue"].includes(stage)) for (const job of r.jobs) job.recover = true;
       log("warn", "delivery.failed." + stage, { room: r.key, token: r.jobs[0]?.token, code: error?.code });
       r.retry = Date.now() + Math.min(6e4, 1e3 * 2 ** Math.min(6, r.failures || 0));
       r.failures = (r.failures || 0) + 1;
@@ -29480,7 +29588,7 @@ function bridge({
     unknown: () => [...active.values()].flatMap(
       (r) => (r.outbox || []).filter((item) => item.unknown).map((item) => {
         const value = choice(r, item);
-        const type = item.text ? "\u6587\u5B57" : item.kind === "image" ? "\u56FE\u7247" : "\u6587\u4EF6";
+        const type = item.remaining?.length === 0 ? "\u8FDB\u5EA6\uFF08\u7ED3\u8BBA\u5DF2\u9001\u51FA\uFF0C\u4E0D\u518D\u8865\u53D1\uFF09" : item.text ? "\u6587\u5B57" : item.kind === "image" ? "\u56FE\u7247" : "\u6587\u4EF6";
         return {
           value,
           label: [r.title, type, new Date(item.lastAttempt || item.time).toLocaleString(), value.slice(-8)].join(
@@ -29497,10 +29605,15 @@ function bridge({
         if (!(index >= 0) || polling.has(key2) || typeof delivered !== "boolean") throw Error();
         const next = structuredClone(r);
         const item = next.outbox[index];
-        if (delivered) {
+        if (delivered && (item.part || 0) + 1 < item.parts) {
+          item.part = (item.part || 0) + 1;
+          item.unknown = false;
+          next.retry = 0;
+        } else if (delivered) {
           next.outbox.splice(index, 1);
-          if (next.jobs.length) next.sent.push(item.id);
+          acknowledge(next, item);
         } else {
+          item.recover = true;
           item.unknown = false;
           next.retry = 0;
         }

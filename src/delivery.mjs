@@ -19,6 +19,43 @@ export function split(text) {
   if (chunk) result.push(chunk);
   return result;
 }
+// Only the last public output of an unambiguous successful task can retire progress.
+function conclusions(rows, turns, done) {
+  const ids = new Set();
+  for (const { token } of done) {
+    const chain = turns.filter((t) => t.owners.has(token));
+    const end = chain.at(-1);
+    if (
+      !end ||
+      end.progress ||
+      chain.some((t) => t.owners.size !== 1 || t.state !== 'completed' || t.outcome !== 'success' || t.workerFailed)
+    )
+      continue;
+    const tail = rows.findLast((r) => r.parent === end.id);
+    if (tail?.kind === 'message' && tail.role === 'assistant') ids.add(tail.id);
+  }
+  return ids;
+}
+
+function recoveryText(item) {
+  const date = new Date(item.start ?? item.time);
+  const stamp = Number.isFinite(date.getTime())
+    ? date.toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(5, 19)
+    : '';
+  const type = item.progress ? '进度' : item.conclusion ? '结论' : '回复';
+  const source = item.start ? ' 的请求' : ' 入箱';
+  return '【补发' + type + '｜' + stamp + source + ' · ' + hash(item.token || item.id).slice(0, 6) + '】\n' + item.text;
+}
+
+// Keep the evidence on the pending item, even after the job and sent list are released.
+function acknowledge(room, item) {
+  if (room.jobs.length) room.sent.push(item.id);
+  for (const entry of room.outbox || []) {
+    if (entry.token === item.token && entry.remaining?.includes(item.id))
+      entry.remaining = entry.remaining.filter((id) => id !== item.id);
+  }
+}
+
 const post = (ws, target, content) => ws.sendMessage(target, { msgtype: 'markdown', markdown: { content } });
 export function bridge({
   bot,
@@ -161,15 +198,34 @@ export function bridge({
     }
     return added.length;
   }
-  async function drain(r) {
+  async function drain(r, failed, deferProgress = false) {
     while (r.outbox?.length) {
-      const item = r.outbox.find(ready);
-      if (!item) break;
+      const available = (x) => ready(x) && (!failed.has(x) || x.remaining?.length === 0);
+      const delayed = (x) => x.progress && (x.attempts || x.recover);
+      const item = r.outbox.find((x) => available(x) && !delayed(x)) ?? (!deferProgress && r.outbox.find(available));
+      if (!item) {
+        if (!deferProgress && [...failed].some((x) => r.outbox.includes(x))) throw Error('进度投递失败');
+        break;
+      }
+      if (item.remaining?.length === 0 && delayed(item)) {
+        log('info', 'outbox.superseded', { room: r.key, token: item.token });
+        if (r.jobs.length) r.sent.push(item.id);
+        r.outbox.splice(r.outbox.indexOf(item), 1);
+        await save(r);
+        await cleanup(r, [item.token]);
+        continue;
+      }
+
       if (!alive()) throw Error('连接已失效');
       item.attempts = (item.attempts || 0) + 1;
       item.lastAttempt = Date.now();
       const trace = { token: item.token, room: r.key, attempt: item.attempts };
       log('debug', 'outbox.sending', trace);
+      // A legacy full-size chunk may need a second packet after adding the header.
+      // Persist the packet count before sending so manual ACK cannot lose the tail.
+      const retry = item.attempts > 1 || item.recover;
+      const parts = item.text && retry ? split(recoveryText(item)) : [item.text];
+      item.parts = parts.length;
       item.inFlight = true;
       try {
         await save(r);
@@ -178,8 +234,10 @@ export function bridge({
         throw e;
       }
       try {
-        if (item.text) await post(ws, r.target, item.text);
-        else await upload(ws, r.target, item.token, item.name, item.kind, item.digest);
+        if (item.text) {
+          if (retry) log('info', 'outbox.resending', trace);
+          await post(ws, r.target, parts[item.part || 0]);
+        } else await upload(ws, r.target, item.token, item.name, item.kind, item.digest);
       } catch (e) {
         item.inFlight = false;
         item.unknown = /ack timeout|cancelled|ECONNRESET|socket hang up/i.test(e?.message || '');
@@ -188,13 +246,24 @@ export function bridge({
           code: e?.code,
           ms: Date.now() - item.lastAttempt,
         });
-        if (!item.unknown) throw e;
+        if (!item.unknown) {
+          if (!item.progress) throw e;
+          failed.add(item);
+          await save(r);
+          continue;
+        }
         await save(r);
         log('warn', 'delivery.paused', trace);
         continue;
       }
+      if ((item.part || 0) + 1 < item.parts) {
+        item.part = (item.part || 0) + 1;
+        item.inFlight = false;
+        await save(r);
+        continue;
+      }
       log('info', 'outbox.sent', { ...trace, ms: Date.now() - item.lastAttempt });
-      if (r.jobs.length) r.sent.push(item.id);
+      acknowledge(r, item);
       r.outbox.splice(r.outbox.indexOf(item), 1);
       for (const j of r.jobs) j.notified = true;
       await save(r);
@@ -211,7 +280,14 @@ export function bridge({
       let batch;
       if (['text', 'progress'].includes(kind) && typeof text === 'string' && text.trim() && text.length <= 12000) {
         const key = hash(token, text.trim());
-        batch = split(text.trim()).map((text, i) => ({ id: hash(key, 0, i), text, time, token }));
+        batch = split(text.trim()).map((text, i) => ({
+          id: hash(key, 0, i),
+          text,
+          time,
+          token,
+          start: job.start,
+          progress: kind === 'progress',
+        }));
       } else if (['image', 'file'].includes(kind) && typeof name === 'string' && name.length <= 180) {
         const digest = checksum(await attachment(token, name, kind));
         batch = [{ id: token + name, kind, token, name, digest, time }];
@@ -242,7 +318,8 @@ export function bridge({
     let stage = 'flush';
     try {
       const jobs = [...r.jobs];
-      await drain(r);
+      const failed = new Set();
+      await drain(r, failed, jobs.length > 0);
       if (!jobs.length) {
         errors.delete(r.key);
         return;
@@ -280,16 +357,38 @@ export function bridge({
         rows.some((x) => x.role === 'user' && x.ordinal <= end && x.text.startsWith('[wecom:' + j.token + ']')),
       );
       const done = settled.filter((j) => !waiting.has(j.token));
+      const finals = conclusions(rows, turns, done);
+      const proofs = new Map();
+      const progressTurns = new Set(turns.filter((t) => t.progress).map((t) => t.id));
+      const lastTool = new Map();
+      for (const row of rows)
+        if (row.parent && ['tool', 'tool-call', 'agent-start'].includes(row.kind))
+          lastTool.set(row.parent, row.ordinal);
       const batch = [],
         counts = new Map();
       for (const row of result) {
         const key = hash(row.token, row.text.trim());
         const count = counts.get(key) || 0;
         counts.set(key, count + 1);
-        if (!count && jobs.some((j) => j.token === row.token && j.echoes?.includes(hash(row.text.trim())))) continue;
-        for (const [i, text] of split(row.text).entries()) {
+        const job = jobs.find((j) => j.token === row.token);
+        const conclusion = finals.has(row.id);
+        const echo = !count && job.echoes?.includes(hash(row.text.trim()));
+        const parts = split(echo ? row.text.trim() : row.text);
+        const ids = parts.map((_, i) => hash(key, count, i));
+        if (conclusion) proofs.set(row.token, ids);
+        if (echo) continue;
+        for (const [i, text] of parts.entries()) {
           if (!r.sent.includes(row.id + '-' + i))
-            batch.push({ id: hash(key, count, i), token: row.token, text, time: Date.now() });
+            batch.push({
+              id: ids[i],
+              token: row.token,
+              text,
+              time: Date.now(),
+              start: job.start,
+              recover: job.recover,
+              conclusion,
+              progress: !conclusion && (progressTurns.has(row.parent) || lastTool.get(row.parent) > row.ordinal),
+            });
         }
       }
       // A missing output directory must not abort an entire room's text batch.
@@ -335,10 +434,23 @@ export function bridge({
         });
       await serial(r.key, async () => {
         stage = 'enqueue';
+        const progressIds = new Set(batch.filter((x) => x.progress).map((x) => x.id));
+        for (const item of [...(r.outbox || []), ...batch]) {
+          if (progressIds.has(item.id)) item.progress = true;
+          const ids = proofs.get(item.token);
+          if (!ids) continue;
+          if (ids.includes(item.id)) {
+            delete item.remaining;
+            item.progress = false;
+            item.conclusion = true;
+          } else if (item.progress) item.remaining = ids.filter((id) => !r.sent.includes(id));
+        }
+        for (const job of jobs)
+          if (batch.some((x) => x.token === job.token && !r.sent.includes(x.id))) delete job.recover;
         if (batch.length) await enqueue(r, batch);
       });
       stage = 'send';
-      await drain(r);
+      await drain(r, failed);
       if (scanError) {
         stage = 'attachments';
         throw scanError;
@@ -369,6 +481,7 @@ export function bridge({
         );
       });
     } catch (error) {
+      if (['history', 'outputs', 'enqueue'].includes(stage)) for (const job of r.jobs) job.recover = true;
       log('warn', 'delivery.failed.' + stage, { room: r.key, token: r.jobs[0]?.token, code: error?.code });
       r.retry = Date.now() + Math.min(60000, 1000 * 2 ** Math.min(6, r.failures || 0));
       r.failures = (r.failures || 0) + 1;
@@ -415,7 +528,14 @@ export function bridge({
           .filter((item) => item.unknown)
           .map((item) => {
             const value = choice(r, item);
-            const type = item.text ? '文字' : item.kind === 'image' ? '图片' : '文件';
+            const type =
+              item.remaining?.length === 0
+                ? '进度（结论已送出，不再补发）'
+                : item.text
+                  ? '文字'
+                  : item.kind === 'image'
+                    ? '图片'
+                    : '文件';
             return {
               value,
               label: [r.title, type, new Date(item.lastAttempt || item.time).toLocaleString(), value.slice(-8)].join(
@@ -432,10 +552,15 @@ export function bridge({
         if (!(index >= 0) || polling.has(key) || typeof delivered !== 'boolean') throw Error();
         const next = structuredClone(r);
         const item = next.outbox[index];
-        if (delivered) {
+        if (delivered && (item.part || 0) + 1 < item.parts) {
+          item.part = (item.part || 0) + 1;
+          item.unknown = false;
+          next.retry = 0;
+        } else if (delivered) {
           next.outbox.splice(index, 1);
-          if (next.jobs.length) next.sent.push(item.id);
+          acknowledge(next, item);
         } else {
+          item.recover = true;
           item.unknown = false;
           next.retry = 0;
         }
