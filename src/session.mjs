@@ -170,8 +170,14 @@ export function outputs(rows, tokens) {
     replies = new Map(),
     result = [],
     tails = new Map();
+  // A --now message can be a child of an existing turn, without its own opener.
+  // Keep turn membership separate from the segment that owns each new dispatch.
+  const segments = new Map(),
+    authors = new Map(),
+    inline = new Set();
+  const openers = new Set(rows.filter((r) => r.kind === 'turn').map((r) => r.opener));
   let current;
-  for (const row of rows) {
+  for (const [index, row] of rows.entries()) {
     if (row.parent) tails.set(row.parent, row.ordinal);
     if (row.role === 'user') {
       if (row.origin?.kind === 'agent') {
@@ -179,7 +185,19 @@ export function outputs(rows, tokens) {
         if (tasks.length) replies.set(row.id, tasks);
       } else {
         const token = tokens.find((t) => row.text.startsWith('[wecom:' + t + ']'));
-        if (token) prompts.set(row.id, token);
+        if (token) {
+          prompts.set(row.id, token);
+          // Older records may omit the parent. Require an adjacent reply
+          // from this direct turn and exclude inputs opening their own turn.
+          const next = rows[index + 1];
+          const adjacent = !row.parent && current && next?.role === 'assistant' && next.parent === current.id;
+          const parent = adjacent ? current : turns.get(row.parent);
+          if (parent && !parent.continuation && !openers.has(row.id) && !parent.owners.has(token)) {
+            parent.owners.add(token);
+            inline.add(token);
+            segments.set(parent.id, { token, owners: new Set([token]) });
+          }
+        }
       }
     }
     if (row.kind === 'turn') {
@@ -199,21 +217,24 @@ export function outputs(rows, tokens) {
         progress: tasks?.some((m) => !m.terminal),
       };
       turns.set(row.id, current);
+      segments.set(row.id, { token, owners: new Set(owners) });
       // A notice may arrive before its turn. Keep waiting until the turn exists.
       for (const { task, terminal } of tasks || []) {
         if (terminal) pending.delete(task.dispatch);
         else for (const owner of owners) task.tokens.add(owner);
       }
     }
+    if (row.role === 'assistant') authors.set(row, segments.get(row.parent)?.token);
     if (row.kind === 'tool-call' && row.followUp) {
       const owner = turns.get(row.parent);
       if (!owner) continue;
+      const segment = segments.get(owner.id);
       const { dispatch, worker } = row.followUp;
       owner.spawned.add(dispatch);
       const task = pending.get(dispatch);
-      if (!task) pending.set(dispatch, { dispatch, worker, token: owner.token, tokens: new Set(owner.owners) });
+      if (!task) pending.set(dispatch, { dispatch, worker, token: segment.token, tokens: new Set(segment.owners) });
       else if (task.worker.address === worker.address && task.worker.orcaSessionId === worker.orcaSessionId)
-        for (const token of owner.owners) task.tokens.add(token);
+        for (const token of segment.owners) task.tokens.add(token);
     }
     if (row.kind === 'agent-start') {
       // Thread-scoped starts lack a parent. Require both ordering and a time match.
@@ -234,8 +255,8 @@ export function outputs(rows, tokens) {
         pending.set(row.dispatch, {
           dispatch: row.dispatch,
           worker: row.worker,
-          token: owner.token,
-          tokens: new Set(owner.owners),
+          token: segments.get(owner.id).token,
+          tokens: new Set(segments.get(owner.id).owners),
         });
     }
   }
@@ -244,7 +265,13 @@ export function outputs(rows, tokens) {
     if (!turn || row.role !== 'assistant' || row.kind !== 'message' || !row.text.trim()) continue;
     if (row.text.trim() === 'Viewed image') continue;
     // A later item seals earlier prose. Never publish an in-progress tail.
-    if (turn.state === 'completed' || tails.get(turn.id) > row.ordinal) result.push({ ...row, token: turn.token });
+    if (turn.state === 'completed' || tails.get(turn.id) > row.ordinal)
+      result.push({ ...row, token: authors.get(row) ?? turn.token });
   }
-  return { result, turns: [...turns.values()], waiting: new Set([...pending.values()].flatMap((t) => [...t.tokens])) };
+  return {
+    result,
+    inline,
+    turns: [...turns.values()],
+    waiting: new Set([...pending.values()].flatMap((t) => [...t.tokens])),
+  };
 }

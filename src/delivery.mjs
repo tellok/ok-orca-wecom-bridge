@@ -485,10 +485,12 @@ export function bridge({
       stage = 'history';
       const rows = await read(r.id, r.after, jobs, undefined, undefined, (event) => log('debug', event, trace));
       stage = 'outputs';
-      const { result, turns, waiting } = outputs(
-        rows,
-        jobs.map((j) => j.token),
-      );
+      const live = new Set(jobs.map((j) => j.token));
+      const parsed = outputs(rows, [...live, ...(r.replayInputs || [])]);
+      const { waiting, inline } = parsed;
+      const turns = parsed.turns.filter((t) => [...t.owners].some((token) => live.has(token)));
+      const result = parsed.result.filter((row) => live.has(row.token));
+      for (const token of inline) if (live.has(token)) log('debug', 'input.inline', { room: r.key, token });
       log('debug', 'history.matched', { ...trace, rows: rows.length, turns: turns.length, outputs: result.length });
       for (const job of jobs) {
         if (!waiting.has(job.token)) continue;
@@ -504,16 +506,18 @@ export function bridge({
       const last = turns.at(-1);
       const finished =
         last && turns.every((t) => ['completed', 'failed', 'cancelled', 'interrupted'].includes(t.state));
-      // A later mail turn cannot acknowledge a separate, still unprocessed input.
-      const direct = turns.findLast((t) => !t.continuation);
-      const end =
-        finished && direct
-          ? rows.reduce((n, x) => (x.parent === direct.id || x.id === direct.id ? Math.max(n, x.ordinal) : n), 0)
-          : 0;
-      const settled = jobs.filter((j) =>
-        rows.some((x) => x.role === 'user' && x.ordinal <= end && x.text.startsWith('[wecom:' + j.token + ']')),
-      );
+      // An ordinal before the latest response is not evidence of processing.
+      const settled = jobs.filter(({ token }) => {
+        const related = turns.filter((t) => t.owners.has(token));
+        return (
+          related.some((t) => !t.continuation) &&
+          related.every((t) => ['completed', 'failed', 'cancelled', 'interrupted'].includes(t.state))
+        );
+      });
       const done = settled.filter((j) => !waiting.has(j.token));
+      for (const job of jobs)
+        if (inline.has(job.token) && !done.includes(job))
+          log('debug', 'delegation.inline_retained', { room: r.key, token: job.token, pending: waiting.size });
       const { required, finals, scopes } = conclusions(rows, turns, done);
       const proofs = new Map();
       const progressTurns = new Set(turns.filter((t) => t.progress).map((t) => t.id));
@@ -621,7 +625,7 @@ export function bridge({
         throw scanError;
       }
       stage = 'finish';
-      if (!finished) {
+      if (!finished && !done.length) {
         if (Date.now() - jobs[0].start > 60000 && !last) {
           if (!errors.has(r.key)) log('warn', 'history.unmatched', trace);
           errors.set(r.key, '未匹配到本轮输入，请核对会话');
@@ -631,6 +635,14 @@ export function bridge({
       await serial(r.key, async () => {
         if (r.outbox?.some(ready) || !done.length) return;
         const next = { ...r, jobs: r.jobs.filter((j) => !done.includes(j)), retry: 0, failures: 0 };
+        // Reconstruct partially retired shared turns after restart without
+        // authorizing tools or replaying output for retired inputs.
+        const shared = turns.filter(
+          (t) => !t.continuation && t.owners.size > 1 && next.jobs.some((j) => t.owners.has(j.token)),
+        );
+        next.replayInputs = [...new Set(shared.flatMap((t) => [...t.owners]))].filter(
+          (token) => !next.jobs.some((j) => j.token === token),
+        );
         if (!next.jobs.length) {
           delete next.after;
           next.sent = [];
