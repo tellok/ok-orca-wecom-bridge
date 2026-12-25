@@ -433,3 +433,76 @@ test('进度与另一委派完成合并时只回传一次，未知回执隔离�
   await r.resolve(r.unknown()[0].value, true);
   assert.deepEqual(r.status(), []);
 });
+
+async function parallelRecovery(mode) {
+  const { start, calls, rows } = rig();
+  const sent = [];
+  const make = () =>
+    start({
+      ws: {
+        sendMessage: async (_, m) => {
+          const t = m.markdown.content;
+          if (['共同', '进度甲', '进度乙'].includes(t) || (mode === 'partial' && t === '结论甲'))
+            throw Error('ack timeout');
+          sent.push(t);
+        },
+      },
+    });
+  const r = make();
+  await r.receive(body);
+  const add = (row) => rows.push({ ...row, ordinal: rows.length + 1 });
+  const turn = (id, opener) => add({ id, opener, kind: 'turn', state: 'completed', outcome: 'success' });
+  const message = (parent, text) => add({ kind: 'message', role: 'assistant', parent, id: text, text });
+  add({ role: 'user', id: 'q', text: calls[0][1] });
+  turn('t', 'q');
+  message('t', '共同');
+  const workers = [worker, mode === 'reuse' ? worker : { address: 'other', orcaSessionId: 'other-session' }];
+  const ids = ['甲', '乙'];
+  for (const [i, dispatch] of ids.entries()) add({ kind: 'agent-start', parent: 't', worker: workers[i], dispatch });
+  for (const [i, d] of ids.entries()) {
+    const w = workers[i],
+      row = notice('p' + d, d, 0, w);
+    row.origin.orchestration.messages = [{ messageId: d, from: w.address, content: {} }];
+    row.mail = [{ id: d, type: 'status', address: w.address, child: w.orcaSessionId, dispatch: d }];
+    add(row);
+    turn('u' + d, row.id);
+    message('u' + d, '进度' + d);
+  }
+  await r.poll();
+  for (const [i, d] of ids.entries()) {
+    if (mode === 'running' && i === 1) break;
+    const row = notice('end' + d, d, 0, workers[i]);
+    if (mode === 'mixed') {
+      if (i) break;
+      const other = notice('other', '乙', 0, workers[1]);
+      const m = other.origin.orchestration.messages[0];
+      m.content.payload = [row.text.length, row.text.length + other.text.length];
+      row.text += other.text;
+      row.origin.senders.push(...other.origin.senders);
+      row.origin.orchestration.messages.push(m);
+    }
+    add(row);
+    turn('z' + d, row.id);
+    message('z' + d, '结论' + d);
+    await r.poll();
+  }
+  const next = make();
+  await next.restore();
+  for (const { value } of next.unknown().slice(0, 3)) await next.resolve(value, false);
+  await next.poll();
+  await next.poll();
+  return sent.map((t) => t.split('\n').at(-1));
+}
+test('并行委派乙成功不能覆盖甲的未知结论和共同进度', async () => {
+  assert.deepEqual(await parallelRecovery('partial'), ['结论乙', '共同', '进度甲']);
+});
+test('同一子会话两份独立委派均已确认才跳过共同进度', async () => {
+  assert.deepEqual(await parallelRecovery('reuse'), ['结论甲', '结论乙']);
+});
+test('两个委派合并通知的单条结论不作为分别完成的证据', async () => {
+  assert.deepEqual(await parallelRecovery('mixed'), ['结论甲', '共同', '进度甲', '进度乙']);
+});
+
+test('甲独立完成时乙仍在运行，仅跳过甲的旧进度', async () => {
+  assert.deepEqual(await parallelRecovery('running'), ['结论甲', '共同', '进度乙']);
+});
