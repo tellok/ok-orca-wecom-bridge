@@ -1,5 +1,11 @@
 # ok-orca-wecom-bridge
 
+## 0.7.3
+
+### Patch Changes
+
+- e8dae4a: 手动删除群会话后，再次 @ 机器人可保留群名自动重建。仅关闭或临时查询失败不会重建。
+
 ## 0.7.2
 
 ### Patch Changes
