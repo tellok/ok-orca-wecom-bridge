@@ -1,10 +1,9 @@
 {
-  "source": "f8fa7eadb8fa7d46961139a1b112b469c37cd735",
+  "source": "745dca37a5578aec75db001369f157663844e6da",
   "name": "ok-orca-wecom-bridge",
-  "oldVersion": "0.6.5",
-  "newVersion": "0.7.0",
+  "oldVersion": "0.7.0",
+  "newVersion": "0.7.1",
   "changesets": [
-    "label-recovered-replies",
-    "scope-recovery-by-dispatch"
+    "repair-outbox-and-vary-ack"
   ]
 }

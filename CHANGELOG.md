@@ -1,5 +1,11 @@
 # ok-orca-wecom-bridge
 
+## 0.7.1
+
+### Patch Changes
+
+- 2f1f68d: 修复普通文字无法入箱的问题，并在每个会话中随机轮换两百条等待提示。
+
 ## 0.7.0
 
 ### Minor Changes
