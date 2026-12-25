@@ -29368,21 +29368,36 @@ function bridge({
             batch.push({ id: hash(key2, count, i), token: row.token, text, time: Date.now() });
         }
       }
+      let scanError;
       for (const job of settled) {
-        for (const name of await files(job.token)) {
-          const id = job.token + name;
-          if (!r.sent.includes(id) && !r.outbox?.some((item) => item.id === id))
-            batch.push({
-              id,
-              kind: "image",
-              token: job.token,
-              name,
-              time: Date.now(),
-              digest: checksum(await attachment(job.token, name, "image"))
-            });
+        let names;
+        try {
+          names = await files(job.token);
+        } catch (error) {
+          const missing2 = error?.code === "ENOENT";
+          log("warn", missing2 ? "attachments.missing" : "attachments.scan_failed", { room: r.key, token: job.token });
+          if (!missing2) scanError = error || Error("\u9644\u4EF6\u626B\u63CF\u5931\u8D25");
+          continue;
+        }
+        for (const name of names) {
+          try {
+            const id = job.token + name;
+            if (!r.sent.includes(id) && !r.outbox?.some((item) => item.id === id))
+              batch.push({
+                id,
+                kind: "image",
+                token: job.token,
+                name,
+                time: Date.now(),
+                digest: checksum(await attachment(job.token, name, "image"))
+              });
+          } catch (error) {
+            log("warn", "attachments.check_failed", { room: r.key, token: job.token });
+            scanError = error || Error("\u9644\u4EF6\u6821\u9A8C\u5931\u8D25");
+          }
         }
       }
-      if (finished && !waiting.has(last.token) && (last.state !== "completed" || !r.sent.length && !batch.length))
+      if (!scanError && finished && !waiting.has(last.token) && (last.state !== "completed" || !r.sent.length && !batch.length))
         batch.push({
           id: "notice-" + last.token,
           text: "\u672C\u8F6E\u5DF2\u7ED3\u675F\uFF0C\u672A\u80FD\u6B63\u5E38\u5B8C\u6210\u56DE\u590D\uFF0C\u8BF7\u68C0\u67E5 Orca\u3002",
@@ -29394,6 +29409,10 @@ function bridge({
       });
       stage = "send";
       await drain(r);
+      if (scanError) {
+        stage = "attachments";
+        throw scanError;
+      }
       stage = "finish";
       if (!finished) {
         if (Date.now() - jobs[0].start > 6e4 && !last) {
