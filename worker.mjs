@@ -28790,6 +28790,18 @@ async function resolveBot(name) {
   }
   throw Error("\u5DE5\u4F5C\u533A\u4E0D\u53EF\u7528");
 }
+var groupTitle = (name, target) => "\u4F01\u4E1A\u5FAE\u4FE1-" + name + "-" + target.slice(-6);
+function legacyName(title, target) {
+  const suffix = "-" + target.slice(0, 8);
+  if (title?.startsWith("\u4F01\u4E1A\u5FAE\u4FE1-") && title.endsWith(suffix)) return title.slice("\u4F01\u4E1A\u5FAE\u4FE1-".length, -suffix.length);
+}
+function migratedRoom(r) {
+  if (!r.group || !r.id || !r.target) return;
+  const name = legacyName(r.title, r.target);
+  if (!name) return;
+  const title = groupTitle(r.alias || name, r.target);
+  if (title !== r.title) return { ...r, title };
+}
 function route(bot, account, b) {
   const group = b.chattype === "group";
   const target = group ? b.chatid : b.from?.userid;
@@ -28798,10 +28810,10 @@ function route(bot, account, b) {
   return {
     key: hash(bot.id, account, b.chattype, target),
     target,
-    title: "\u4F01\u4E1A\u5FAE\u4FE1-" + name + "-" + target.slice(0, 8)
+    title: group ? groupTitle(name, target) : "\u4F01\u4E1A\u5FAE\u4FE1-" + name + "-" + target.slice(0, 8)
   };
 }
-async function ensureRoom(bot, r, call = cli) {
+async function ensureRoom(bot, r, call = cli, previousTitle) {
   if (!r.id) {
     const { outcome, worktreeId } = await call(
       "agent",
@@ -28817,7 +28829,13 @@ async function ensureRoom(bot, r, call = cli) {
     r.id = outcome.sessionId;
   }
   const { chats } = await call("bot", "chats", "--bot", bot.id, "--all");
-  if (!chats.some((c) => c.id === r.id && !c.home && !c.closed)) throw Error("\u539F\u4F1A\u8BDD\u4E0D\u53EF\u7528\uFF0C\u8BF7\u6062\u590D\u4F1A\u8BDD");
+  const chat = chats.find((c) => c.id === r.id && !c.home && !c.closed);
+  if (!chat) throw Error("\u539F\u4F1A\u8BDD\u4E0D\u53EF\u7528\uFF0C\u8BF7\u6062\u590D\u4F1A\u8BDD");
+  if (previousTitle && chat.title && chat.title !== previousTitle && chat.title !== r.title) {
+    r.alias = legacyName(chat.title, r.target) || chat.title;
+    r.title = groupTitle(r.alias, r.target);
+  }
+  if (chat.title === r.title) r.named = r.title;
   if (r.named !== r.title) {
     await call("chat", "rename", "--session", r.id, "--name", r.title);
     r.named = r.title;
@@ -29455,7 +29473,17 @@ function bridge({
   async function restore() {
     for (const key2 of await storage.keys())
       if (key2.startsWith(prefix)) {
-        const r = await storage.get(key2);
+        let r = await storage.get(key2);
+        const update = migratedRoom(r);
+        if (update && alive()) {
+          try {
+            await ensure(bot, update, void 0, r.named || r.title);
+            await save(update);
+            r = update;
+          } catch {
+            log("warn", "room.rename_failed", { room: r.key });
+          }
+        }
         if (r.jobs.length || r.outbox?.length) {
           for (const item of r.outbox || []) {
             if (item.inFlight || r.unknown && item === r.outbox[0]) {
@@ -29861,7 +29889,7 @@ function bridge({
     for (const key2 of await storage.keys())
       if (key2.startsWith(prefix)) {
         const room = await storage.get(key2);
-        if (room.group) list.push({ label: room.title + " \xB7 " + room.target.slice(-4), value: room.key });
+        if (room.group) list.push({ label: room.title, value: room.key });
       }
     return list;
   }
@@ -29871,7 +29899,7 @@ function bridge({
       const r = active.get(key2) || await storage.get(prefix + key2);
       if (!r?.group || !r.id || !alive()) throw Error("\u7FA4\u804A\u4E0D\u53EF\u7528");
       r.alias = name.trim().replace(/[\r\n]/g, " ").slice(0, 70);
-      r.title = "\u4F01\u4E1A\u5FAE\u4FE1-" + r.alias + "-" + r.target.slice(0, 8);
+      r.title = groupTitle(r.alias, r.target);
       await ensure(bot, r);
       await save(r);
     });

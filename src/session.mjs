@@ -33,6 +33,21 @@ export async function resolveBot(name) {
   }
   throw Error('工作区不可用');
 }
+export const groupTitle = (name, target) => '企业微信-' + name + '-' + target.slice(-6);
+
+function legacyName(title, target) {
+  const suffix = '-' + target.slice(0, 8);
+  if (title?.startsWith('企业微信-') && title.endsWith(suffix)) return title.slice('企业微信-'.length, -suffix.length);
+}
+
+export function migratedRoom(r) {
+  if (!r.group || !r.id || !r.target) return;
+  const name = legacyName(r.title, r.target);
+  if (!name) return;
+  const title = groupTitle(r.alias || name, r.target);
+  if (title !== r.title) return { ...r, title };
+}
+
 export function route(bot, account, b) {
   const group = b.chattype === 'group';
   const target = group ? b.chatid : b.from?.userid;
@@ -43,10 +58,10 @@ export function route(bot, account, b) {
   return {
     key: hash(bot.id, account, b.chattype, target),
     target,
-    title: '企业微信-' + name + '-' + target.slice(0, 8),
+    title: group ? groupTitle(name, target) : '企业微信-' + name + '-' + target.slice(0, 8),
   };
 }
-export async function ensureRoom(bot, r, call = cli) {
+export async function ensureRoom(bot, r, call = cli, previousTitle) {
   if (!r.id) {
     const { outcome, worktreeId } = await call(
       'agent',
@@ -62,7 +77,14 @@ export async function ensureRoom(bot, r, call = cli) {
     r.id = outcome.sessionId;
   }
   const { chats } = await call('bot', 'chats', '--bot', bot.id, '--all');
-  if (!chats.some((c) => c.id === r.id && !c.home && !c.closed)) throw Error('原会话不可用，请恢复会话');
+  const chat = chats.find((c) => c.id === r.id && !c.home && !c.closed);
+  if (!chat) throw Error('原会话不可用，请恢复会话');
+  // Preserve names edited directly in Orca between plugin runs.
+  if (previousTitle && chat.title && chat.title !== previousTitle && chat.title !== r.title) {
+    r.alias = legacyName(chat.title, r.target) || chat.title;
+    r.title = groupTitle(r.alias, r.target);
+  }
+  if (chat.title === r.title) r.named = r.title;
   if (r.named !== r.title) {
     await call('chat', 'rename', '--session', r.id, '--name', r.title);
     r.named = r.title;
