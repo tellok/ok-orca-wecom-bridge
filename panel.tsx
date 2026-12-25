@@ -20,8 +20,7 @@ const alias = atom(''),
   group = atom(''),
   groups = atom<{ value: string; label: string }[]>([]);
 const bots = atom<{ value: string; label: string }[]>([]);
-const pending = atom<{ label: string; value: string }[]>([]),
-  selected = atom('');
+
 function isOption(item: JsonValue): item is { value: string; label: string } {
   return (
     !!item &&
@@ -31,7 +30,7 @@ function isOption(item: JsonValue): item is { value: string; label: string } {
     typeof item.label === 'string'
   );
 }
-async function request(action: string, delivered = false, saveFlags = false) {
+async function request(action: string, saveFlags = false) {
   if (read(busy)) return;
   set(busy, true);
   try {
@@ -42,13 +41,11 @@ async function request(action: string, delivered = false, saveFlags = false) {
           : { group: read(group) }
         : action === 'cache'
           ? Number(read(cacheLimit))
-          : action === 'resolve'
-            ? { key: read(selected), delivered }
-            : action === 'rename'
-              ? { group: read(group), alias: read(alias) }
-              : action === 'bind'
-                ? { name: read(name), botId: read(botId), secret: read(secret) }
-                : read(name);
+          : action === 'rename'
+            ? { group: read(group), alias: read(alias) }
+            : action === 'bind'
+              ? { name: read(name), botId: read(botId), secret: read(secret) }
+              : read(name);
     const response = await plugin.request(action, arg);
     if (!response || typeof response !== 'object') throw Error();
     if ('flags' in response && 'group' in response && response.group === read(group)) {
@@ -62,10 +59,6 @@ async function request(action: string, delivered = false, saveFlags = false) {
     }
     if ('usage' in response && typeof response.usage === 'string') set(usage, response.usage);
     if ('limit' in response && typeof response.limit === 'number') set(cacheLimit, String(response.limit));
-    if ('pending' in response && Array.isArray(response.pending)) {
-      set(pending, response.pending.filter(isOption));
-      set(selected, '');
-    }
     if ('groups' in response && Array.isArray(response.groups)) set(groups, response.groups.filter(isOption));
     if ('bots' in response && Array.isArray(response.bots)) set(bots, response.bots.filter(isOption));
     if ('image' in response && typeof response.image === 'string') set(image, response.image);
@@ -134,7 +127,7 @@ export default function Panel() {
                   onChange={(v) => set(flags, { ...read(flags), [k]: v })}
                 />
               ))}
-              <Button disabled={read(busy)} onPress={() => request('notifications', false, true)}>
+              <Button disabled={read(busy)} onPress={() => request('notifications', true)}>
                 保存该群通知设置
               </Button>
             </Stack>
@@ -142,23 +135,6 @@ export default function Panel() {
         </Stack>
       ) : null}
       <Button onPress={() => request('mcp')}>为当前 Bot 配置或更新 MCP 工具</Button>
-      {read(pending).length ? (
-        <Stack>
-          <Select
-            label="回执不明，请先核实原会话"
-            options={read(pending)}
-            value={read(selected)}
-            onChange={(v) => set(selected, v)}
-          />
-          <Button disabled={!read(selected)} onPress={() => request('resolve', true)}>
-            已收到，跳过重发
-          </Button>
-          <Button disabled={!read(selected)} onPress={() => request('resolve', false)}>
-            确认未收到，重新投递
-          </Button>
-        </Stack>
-      ) : null}
-      <Button onPress={() => request('retry')}>重试待发送消息</Button>
       <Text>{read(usage)}</Text>
       <Input label="媒体缓存上限（MiB）" value={read(cacheLimit)} onChange={(v) => set(cacheLimit, v)} />
       <Text>调低上限会立即清理最近最少使用的已完成附件。处理中和待发送的文件会保留。</Text>

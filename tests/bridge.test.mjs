@@ -1,3 +1,4 @@
+import { accepted } from './receipt.mjs';
 import { imageFixture, png } from './image-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -52,15 +53,27 @@ function rig() {
       },
       send: async (id, text) => {
         calls.push([id, text]);
-        return { requestId: 'r' };
+        return accepted(id, String(calls.length - 1));
       },
-      read: async () => rows,
+      read: async () => {
+        const ids = new Map();
+        for (const row of rows.filter((x) => x.role === 'user')) {
+          const i = calls.findIndex(([, text]) => row.text === text);
+          if (i >= 0) ids.set(row.id, 'orca:' + i);
+        }
+        return rows.map((row) => ({
+          ...row,
+          id: ids.get(row.id) ?? row.id,
+          opener: ids.get(row.opener) ?? row.opener,
+        }));
+      },
       files: async () => [],
-      prepare: async (w, b, t) => '[wecom:' + t + '] ' + b.msgid,
+      prepare: async (w, b, t) => t + ' ' + b.msgid,
       ...overrides,
     });
   return {
     start,
+    jobs: () => [...state.values()].flatMap((r) => r.jobs || []),
     calls,
     sent,
     rows,
@@ -94,7 +107,7 @@ test('并发首条、重复回调和进行中插入都复用同一会话', async
     ['id1', 'id1'],
   );
 });
-test('跨重启重试，超过 100 条工具调用，跳过中间片段和本机私有轮次', async () => {
+test('跨重启不重发，超过 100 条工具调用，跳过中间片段和本机私有轮次', async () => {
   const { start, calls, rows, fail, sent } = rig();
   let r = start();
   await r.receive(body);
@@ -118,9 +131,10 @@ test('跨重启重试，超过 100 条工具调用，跳过中间片段和本机
   fail(false);
   await r.poll();
   await r.poll();
-  assert.equal(sent.length, 2);
-  assert.equal(sent[0][1], '第一段');
-  assert.match(sent[1][1], /^【补发回复｜[0-9: -]+ 的请求 · [a-f0-9]{6}】\n完成$/);
+  assert.deepEqual(
+    sent.map((x) => x[1]),
+    ['第一段'],
+  );
   await r.receive({ ...body, msgid: '2' });
   assert.equal(calls[1][0], 'id1');
   assert.equal(outputs(rows, []).result.length, 0);
@@ -131,8 +145,8 @@ test('中文与表情按字节分段且不截断', () => {
   assert.ok(split(text).every((t) => Buffer.byteLength(t) <= 18000));
 });
 test('引用和混合图片，拒绝符号链接，上传到原会话', async (t) => {
-  const token = randomUUID(),
-    out = folder(token);
+  const taskId = randomUUID(),
+    out = folder(taskId);
   t.after(() => rm(dirname(out), { recursive: true, force: true }));
   const fixture = imageFixture('https://example.qq.com/x');
   const b = {
@@ -146,12 +160,12 @@ test('引用和混合图片，拒绝符号链接，上传到原会话', async (t
     sendMediaMessage: async (...a) => assert.deepEqual(a, ['room', 'image', 'media']),
   };
   assert.equal(parts(b).length, 2);
-  assert.match(await prompt(ws, b, token, { request: fixture.request }), /1.png/);
+  assert.match(await prompt(ws, b, taskId, { request: fixture.request }), /1.png/);
   await writeFile(join(out, 'ok.png'), buffer);
   await symlink('ok.png', join(out, 'link.png'));
-  assert.deepEqual(await images(token), ['ok.png']);
-  await assert.rejects(upload(ws, 'room', token, 'link.png'));
-  await upload(ws, 'room', token, 'ok.png');
+  assert.deepEqual(await images(taskId), ['ok.png']);
+  await assert.rejects(upload(ws, 'room', taskId, 'link.png'));
+  await upload(ws, 'room', taskId, 'ok.png');
 });
 test('未给群名时可以补录且重启后仍复用原会话', async () => {
   const { start, calls } = rig();
@@ -230,8 +244,8 @@ test('委派后追问和重启仍按原群交付主代理进度与结论', async
   const released = [];
   const cache = {
     pin() {},
-    async release(tokens) {
-      released.push(...tokens);
+    async release(taskIds) {
+      released.push(...taskIds);
     },
   };
   let r = start({ cache });
@@ -288,7 +302,7 @@ test('多个委派逐个完成，排除伪造通知、私人轮次和无关子�
   const start = (dispatch) => ({ kind: 'agent-start', dispatch, worker, observed: 5 });
   const reply = (parent) => ({ kind: 'message', role: 'assistant', parent, text: parent });
   const rows = [
-    { role: 'user', id: 'u', text: '[wecom:x]' },
+    { role: 'user', id: 'u', text: '群输入' },
     turn('t', 'u'),
     start('a'),
     start('b'),
@@ -313,9 +327,9 @@ test('多个委派逐个完成，排除伪造通知、私人轮次和无关子�
     turn('secondTurn', 'second'),
     reply('secondTurn'),
   ];
-  assert.deepEqual([...outputs(rows, ['x']).waiting], ['x']);
+  assert.deepEqual([...outputs(rows, [['u', 'x']]).waiting], ['x']);
   rows.push(notice('last', 'nested', 25), turn('lastTurn', 'last'), reply('lastTurn'));
-  const { result, waiting } = outputs(rows, ['x']);
+  const { result, waiting } = outputs(rows, [['u', 'x']]);
   assert.equal(waiting.size, 0);
   assert.deepEqual(
     result.map((r) => r.text),
@@ -421,7 +435,6 @@ test('进度与另一委派完成合并时只回传一次，未知回执隔离�
     { kind: 'message', id: 'progress', parent: 'm', role: 'assistant', text: '合并进度', ordinal: 7 },
   );
   await r.poll();
-  assert.equal(r.unknown().length, 1);
   r = make();
   await r.restore();
   await r.poll();
@@ -433,82 +446,7 @@ test('进度与另一委派完成合并时只回传一次，未知回执隔离�
   await r.poll();
   await r.poll();
   assert.deepEqual(attempts, ['合并进度', '最终结论']);
-  assert.equal(r.unknown().length, 1);
-  await r.resolve(r.unknown()[0].value, true);
   assert.deepEqual(r.status(), []);
-});
-
-async function parallelRecovery(mode) {
-  const { start, calls, rows } = rig();
-  const sent = [];
-  const make = () =>
-    start({
-      ws: {
-        sendMessage: async (_, m) => {
-          const t = m.markdown.content;
-          if (['共同', '进度甲', '进度乙'].includes(t) || (mode === 'partial' && t === '结论甲'))
-            throw Error('ack timeout');
-          sent.push(t);
-        },
-      },
-    });
-  const r = make();
-  await r.receive(body);
-  const add = (row) => rows.push({ ...row, ordinal: rows.length + 1 });
-  const turn = (id, opener) => add({ id, opener, kind: 'turn', state: 'completed', outcome: 'success' });
-  const message = (parent, text) => add({ kind: 'message', role: 'assistant', parent, id: text, text });
-  add({ role: 'user', id: 'q', text: calls[0][1] });
-  turn('t', 'q');
-  message('t', '共同');
-  const workers = [worker, mode === 'reuse' ? worker : { address: 'other', orcaSessionId: 'other-session' }];
-  const ids = ['甲', '乙'];
-  for (const [i, dispatch] of ids.entries()) add({ kind: 'agent-start', parent: 't', worker: workers[i], dispatch });
-  for (const [i, d] of ids.entries()) {
-    const w = workers[i],
-      row = notice('p' + d, d, 0, w);
-    row.origin.orchestration.messages = [{ messageId: d, from: w.address, content: {} }];
-    row.mail = [{ id: d, type: 'status', address: w.address, child: w.orcaSessionId, dispatch: d }];
-    add(row);
-    turn('u' + d, row.id);
-    message('u' + d, '进度' + d);
-  }
-  await r.poll();
-  for (const [i, d] of ids.entries()) {
-    if (mode === 'running' && i === 1) break;
-    const row = notice('end' + d, d, 0, workers[i]);
-    if (mode === 'mixed') {
-      if (i) break;
-      const other = notice('other', '乙', 0, workers[1]);
-      const m = other.origin.orchestration.messages[0];
-      m.content.payload = [row.text.length, row.text.length + other.text.length];
-      row.text += other.text;
-      row.origin.senders.push(...other.origin.senders);
-      row.origin.orchestration.messages.push(m);
-    }
-    add(row);
-    turn('z' + d, row.id);
-    message('z' + d, '结论' + d);
-    await r.poll();
-  }
-  const next = make();
-  await next.restore();
-  for (const { value } of next.unknown().slice(0, 3)) await next.resolve(value, false);
-  await next.poll();
-  await next.poll();
-  return sent.map((t) => t.split('\n').at(-1));
-}
-test('并行委派乙成功不能覆盖甲的未知结论和共同进度', async () => {
-  assert.deepEqual(await parallelRecovery('partial'), ['结论乙', '共同', '进度甲']);
-});
-test('同一子会话两份独立委派均已确认才跳过共同进度', async () => {
-  assert.deepEqual(await parallelRecovery('reuse'), ['结论甲', '结论乙']);
-});
-test('两个委派合并通知的单条结论不作为分别完成的证据', async () => {
-  assert.deepEqual(await parallelRecovery('mixed'), ['结论甲', '共同', '进度甲', '进度乙']);
-});
-
-test('甲独立完成时乙仍在运行，仅跳过甲的旧进度', async () => {
-  assert.deepEqual(await parallelRecovery('running'), ['结论甲', '共同', '进度乙']);
 });
 
 test('恢复旧群只改名一次，跳过关闭会话并保留手工标题和原记录', async () => {
@@ -557,6 +495,10 @@ test('恢复旧群只改名一次，跳过关闭会话并保留手工标题和�
   );
   assert.deepEqual(rooms.get(prefix + 'auto'), {
     ...old,
+    deliveryVersion: 1,
+    sent: [],
+    outbox: [],
+    replayInputs: [],
     key: 'auto',
     id: 'auto',
     title: '企业微信-群聊-678abc',
@@ -568,7 +510,7 @@ test('恢复旧群只改名一次，跳过关闭会话并保留手工标题和�
 });
 
 async function inlineJobs(shared) {
-  const { start, calls, rows, sent } = rig();
+  const { start, jobs, calls, rows, sent } = rig();
   const media = [],
     events = [];
   const make = () =>
@@ -584,7 +526,7 @@ async function inlineJobs(shared) {
   const r = make();
   await r.receive(body);
   await r.receive({ ...body, msgid: '2' });
-  const tokens = calls.map(([, text]) => text.slice(7, 43));
+  const taskIds = calls.map(([, text]) => text.slice(0, 36));
   const add = (row) => rows.push({ ...row, ordinal: rows.length + 1 });
   const turn = (id, opener, state = 'completed') => add({ kind: 'turn', id, opener, state, outcome: 'success' });
   const other = { address: 'another', orcaSessionId: 'another-id' };
@@ -604,11 +546,11 @@ async function inlineJobs(shared) {
     turn('t' + d, 'n' + d, state);
     add({ kind: 'message', role: 'assistant', parent: 't' + d, id: 'm' + d, text: d });
   };
-  return { make, r, tokens, media, events, finish, rows, sent };
+  return { make, jobs, r, taskIds, media, events, finish, rows, sent };
 }
 
-test('同轮追问共享委派时保留两份凭证，重启后五张图只交付一次', async (t) => {
-  const { make, r, tokens, media, events, finish, rows, sent } = await inlineJobs(true);
+test('同轮追问共享委派时保留两个任务目录，重启后五张图只交付一次', async (t) => {
+  const { make, r, taskIds, media, events, finish, rows, sent } = await inlineJobs(true);
   await r.poll();
   assert.ok(events.includes('input.inline') && events.includes('delegation.inline_retained'));
   assert.ok(!events.includes('input.finished'));
@@ -616,17 +558,16 @@ test('同轮追问共享委派时保留两份凭证，重启后五张图只交�
   await router.restore();
   finish(true, 'running');
   await router.poll();
-  const token = tokens[1],
-    out = folder(token);
+  const taskId = taskIds[1],
+    out = folder(taskId);
   await mkdir(out, { recursive: true });
   t.after(() => rm(dirname(out), { recursive: true, force: true }));
   for (let i = 1; i <= 5; i++) {
     const name = i + '.png';
     await writeFile(join(out, name), Buffer.concat([png, Buffer.from([i])]));
-    const item = { token, name, kind: 'image' };
-    assert.equal((await router.accept(item)).status, 'queued');
-    assert.equal((await router.accept(item)).status, 'duplicate');
   }
+  await router.poll();
+  assert.deepEqual(media, []);
   rows.at(-2).state = 'completed';
   const next = make();
   await next.restore();
@@ -643,26 +584,39 @@ test('同轮追问共享委派时保留两份凭证，重启后五张图只交�
 
 for (const first of [true, false])
   test('同轮独立委派先完成第' + (first ? '一' : '二') + '项时互不阻塞且重启不串发', async () => {
-    const { make, r, tokens, finish, rows, sent } = await inlineJobs(false);
+    const { make, jobs, r, taskIds, finish, rows, sent } = await inlineJobs(false);
     const index = first ? 0 : 1;
-    assert.deepEqual(outputs(rows, tokens).waiting, new Set(tokens));
-    assert.equal(outputs(rows, tokens).result[0].token, tokens[1]);
+    assert.deepEqual(
+      outputs(rows, [
+        ['a', taskIds[0]],
+        ['b', taskIds[1]],
+      ]).waiting,
+      new Set(taskIds),
+    );
+    assert.equal(
+      outputs(rows, [
+        ['a', taskIds[0]],
+        ['b', taskIds[1]],
+      ]).result[0].taskId,
+      taskIds[1],
+    );
     finish(first);
     finish(!first, 'running');
     await r.poll();
     const next = make();
     await next.restore();
-    const send = (token) => next.accept({ token, kind: 'text', text: '仍在执行' });
-    assert.equal(await send(tokens[index]), null);
-    assert.equal((await send(tokens[1 - index])).status, 'queued');
+    assert.deepEqual(
+      jobs().map((j) => j.taskId),
+      [taskIds[1 - index]],
+    );
     rows.at(-2).state = 'completed';
     await next.poll();
-    assert.deepEqual(sent, ['开始处理', first ? 'first' : 'second', '仍在执行', first ? 'second' : 'first']);
+    assert.deepEqual(sent, ['开始处理', first ? 'first' : 'second', first ? 'second' : 'first']);
     assert.deepEqual(next.status(), []);
   });
 
 test('没有父轮次或独立开场的游离输入不按序号清理', async () => {
-  const { start, calls, rows } = rig(),
+  const { start, jobs, calls, rows } = rig(),
     r = start();
   await r.receive(body);
   await r.receive({ ...body, msgid: '2' });
@@ -673,5 +627,8 @@ test('没有父轮次或独立开场的游离输入不按序号清理', async ()
     { kind: 'message', role: 'assistant', parent: 'root', text: '完成', ordinal: 4 },
   );
   await r.poll();
-  assert.equal((await r.accept({ token: calls[0][1].slice(7, 43), kind: 'text', text: '继续' })).status, 'queued');
+  assert.deepEqual(
+    jobs().map((j) => j.input),
+    ['orca:0'],
+  );
 });

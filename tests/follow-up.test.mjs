@@ -25,19 +25,19 @@ async function fixture(t) {
   ]);
   return db;
 }
-function round(token, start, target, receipt) {
+function round(taskId, start, target, receipt) {
   return [
-    { kind: 'message', id: 'q' + token, role: 'user', text: '[wecom:' + token + ']' },
-    { kind: 'turn', id: token, opener: 'q' + token, state: 'completed', started: start, ended: start + 2000 },
+    { kind: 'message', id: 'q' + taskId, role: 'user', text: '提问' },
+    { kind: 'turn', id: taskId, opener: 'q' + taskId, state: 'completed', started: start, ended: start + 2000 },
     {
       kind: 'tool-call',
-      parent: token,
+      parent: taskId,
       state: 'completed',
       observed: start + 100,
       command: "orca orchestration send --to 'dispatch:" + target + "'",
       receipt,
     },
-    { kind: 'message', role: 'assistant', parent: token, text: '进度' + token },
+    { kind: 'message', role: 'assistant', parent: taskId, text: '进度' + taskId },
   ];
 }
 const first = () =>
@@ -62,7 +62,11 @@ const final = [
 test('追加委派与进行中追问共同等待，重读只匹配一次结论', async (t) => {
   const rows = [...first(), ...second()];
   await correlateSends(rows, session, await fixture(t));
-  const replay = () => outputs(rows, ['a', 'b']);
+  const replay = () =>
+    outputs(
+      rows,
+      ['a', 'b'].map((x) => ['q' + x, x]),
+    );
   assert.deepEqual(replay().waiting, new Set(['a', 'b']));
   rows.push(mail);
   assert.equal(replay().waiting.size, 2);
@@ -80,9 +84,17 @@ test('仅有消息回执时恢复关联并拒绝错误子会话', async (t) => {
   await correlateSends(rows, session, await fixture(t));
   const wrong = structuredClone(mail);
   wrong.origin.senders[0].party.orcaSessionId = 'other';
-  assert.ok(outputs([...rows, wrong, ...final], ['b']).waiting.has('b'));
+  assert.ok(
+    outputs(
+      [...rows, wrong, ...final],
+      ['b'].map((x) => ['q' + x, x]),
+    ).waiting.has('b'),
+  );
   assert.deepEqual(
-    outputs([...rows, mail, ...final], ['b']).result.map((r) => r.text),
+    outputs(
+      [...rows, mail, ...final],
+      ['b'].map((x) => ['q' + x, x]),
+    ).result.map((r) => r.text),
     ['进度b', '结论'],
   );
 });
@@ -135,7 +147,10 @@ async function match(db, row, creator = session) {
   const rows = [...first(), row, ...final];
   await correlateSends(rows, session, db);
   await correlateMail(rows, creator, db);
-  return outputs(rows, ['a']);
+  return outputs(
+    rows,
+    ['a'].map((x) => ['q' + x, x]),
+  );
 }
 test('按调度库核实无载荷进度、委派地址提问和带载荷升级，均继续等待', async (t) => {
   const db = await mailDatabase(t);
@@ -197,11 +212,22 @@ test('重新打开委派和启动事件合并，进度轮次继续委派时保�
     ...final,
   );
   await correlateMail(rows, session, db);
-  assert.ok(outputs(rows, ['a']).waiting.has('a'));
+  assert.ok(
+    outputs(
+      rows,
+      ['a'].map((x) => ['q' + x, x]),
+    ).waiting.has('a'),
+  );
   const next = structuredClone(mail);
   next.id = 'next';
   next.text = next.text.replace('ctx_new', 'ctx_next');
   next.origin.orchestration.messages[0].content.payload[1] = next.text.length;
   rows.push(next, { kind: 'turn', id: 'nextTurn', opener: 'next', state: 'completed' });
-  assert.equal(outputs(rows, ['a']).waiting.size, 0);
+  assert.equal(
+    outputs(
+      rows,
+      ['a'].map((x) => ['q' + x, x]),
+    ).waiting.size,
+    0,
+  );
 });

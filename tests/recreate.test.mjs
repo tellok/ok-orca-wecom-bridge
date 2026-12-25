@@ -1,3 +1,4 @@
+import { accepted } from './receipt.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -47,8 +48,9 @@ function fixture(single = false) {
     group: !single,
     id,
     alias: '设计',
-    jobs: [{ token: 'old', start: 1 }],
-    outbox: [{ token: 'old', unknown: true, id: 'reply' }],
+    deliveryVersion: 1,
+    jobs: [{ taskId: 'old', input: 'orca:old', start: 1 }],
+    outbox: [],
     seen: [hash('seen')],
     sent: ['old'],
     after: 44,
@@ -81,7 +83,10 @@ function fixture(single = false) {
       launches.push(1);
       return fresh;
     },
-    send: async (...args) => sent.push(args),
+    send: async (...args) => {
+      sent.push(args);
+      return accepted(args[0], args[1]);
+    },
   };
   return {
     body,
@@ -122,8 +127,8 @@ test('轮询中并发提及只重建一次，保留别名、隔离旧任务且�
   assert.equal(f.room().after, undefined);
   assert.deepEqual(f.room().sent, []);
   assert.equal(f.room().outbox, undefined);
-  assert.equal([...f.data.entries()].find(([k]) => k.startsWith('retired-'))[1].outbox[0].unknown, true);
-  assert.equal(await restart.accept({ token: 'old', kind: 'text', text: 'late' }), null);
+  assert.equal([...f.data.entries()].find(([k]) => k.startsWith('retired-'))[1].jobs[0].taskId, 'old');
+  assert.equal(await restart.submit({ token: 'old', kind: 'text', text: 'late' }), null);
   assert.ok(f.events.includes('session.deleted_confirmed') && f.events.includes('session.recreated'));
 });
 

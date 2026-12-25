@@ -73,11 +73,11 @@ async function setup(t) {
         room.id,
         ++index,
         opts.id || 'opener',
-        'parent',
+        opts.parent || 'parent',
         1,
         0,
         opts.child || 0,
-        body.origin ? 'message' : 'tool-call',
+        opts.kind || (body.origin ? 'message' : 'tool-call'),
         'user',
         opts.state || 'completed',
         JSON.stringify({ body, observedAt: opts.time ?? Date.now() }),
@@ -99,7 +99,7 @@ async function setup(t) {
     record(
       room,
       {
-        mcpIdentity: { server: 'wecom-bridge', tool: 'wecom_notify_' + input.kind },
+        mcpIdentity: { server: 'wecom-bridge', tool: 'wecom_send_' + input.kind },
         input: input.text ? { text: input.text } : { name: input.name },
         output: { head: JSON.stringify(receipt) },
       },
@@ -109,12 +109,12 @@ async function setup(t) {
     await router.scan();
     await router.poll();
   };
-  return { start, rooms, store, logs, rows, sent, files, notify, schedule, poll, key };
+  return { record, start, rooms, store, logs, rows, sent, files, notify, schedule, poll, key };
 }
 const enabled = { ...defaults, enabled: true };
 const turn = (id, opener) => ({ kind: 'turn', id, opener, state: 'completed', outcome: 'success' });
 const message = (parent, text) => ({ kind: 'message', role: 'assistant', parent, text, id: randomUUID() });
-const text = { notify: true, kind: 'text', text: '主动发群' };
+const text = { kind: 'text', text: '主动发群' };
 test('同文并发主动通知仅匹配调用群，重启和重复调用不重发', async (t) => {
   const { start, rooms, sent, notify, poll, store, key } = await setup(t);
   const r = start();
@@ -156,12 +156,12 @@ test('拒绝伪造参数、未绑定、子代理、失败、歧义及超时通�
   notify(a, receipt, text);
   notify(b, receipt, text);
   await poll(r);
-  for (const [k, p] of store) if (k.startsWith('notify-')) p.time -= 121000;
+  for (const [k, p] of store) if (k.startsWith('call-')) p.time -= 121000;
   await poll(r);
   assert.equal(logs.filter((x) => x === 'notify.expired').length, 5);
   assert.deepEqual(sent, []);
 });
-test('主动图片和文件仅取调用会话成品，拒绝符号链接并冻结重试内容', async (t) => {
+test('主动图片和文件仅取调用会话成品，拒绝符号链接并冻结首发内容', async (t) => {
   const {
     start,
     rooms: [a, b],
@@ -184,7 +184,7 @@ test('主动图片和文件仅取调用会话成品，拒绝符号链接并冻�
     ['image', 'x.png'],
     ['file', 'link.pdf'],
   ]) {
-    const input = { notify: true, kind, name },
+    const input = { kind, name },
       receipt = await r.submit(input);
     files.push(receipt.id);
     notify(b, receipt, input);
@@ -325,7 +325,7 @@ test('主动通知与同轮自动化正文去重，回执未知重启不自动�
   const next = make();
   await next.restore();
   await poll(next);
-  assert.equal(next.unknown().length, 1);
+  assert.deepEqual(next.status(), []);
   assert.deepEqual(calls, [['A', text.text]]);
 });
 test('设置拒绝非法值，待核验期间更换群会话不向新会话发送', async (t) => {
@@ -354,7 +354,128 @@ test('群请求中途插入本机指令，不转发手动回复或关联后续�
     message('root', 'private'),
     { kind: 'agent-start', parent: 'root', dispatch: 'secret', worker: { address: 'w', orcaSessionId: 's' } },
   ];
-  const { result, waiting } = outputs(rows, ['live']);
+  const { result, waiting } = outputs(rows, [['entry', 'live']]);
   assert.deepEqual(result, []);
   assert.equal(waiting.size, 0);
+});
+
+test('同轮跨进度与文本去重，追加输入和另一轮仍独立投递', async (t) => {
+  const {
+    start,
+    rooms: [a],
+    record,
+    notify,
+    poll,
+    sent,
+  } = await setup(t);
+  const r = start();
+  record(a, {}, { kind: 'turn', id: 'parent' });
+  for (const kind of ['progress', 'text']) {
+    const value = { ...text, kind };
+    notify(a, await r.submit(value), value);
+  }
+  record(a, { origin: 'user' }, { id: 'orca:append' });
+  notify(a, await r.submit(text), text);
+  notify(a, await r.submit(text), text, { parent: 'other' });
+  await Promise.all([poll(r), poll(r)]);
+  await poll(r);
+  assert.deepEqual(sent, Array(3).fill(['A', text.text]));
+});
+for (const explicitFirst of [true, false])
+  test('工具与群回显同文只发一次，先到的是' + (explicitFirst ? '工具' : '群回复'), async (t) => {
+    const {
+      start,
+      rooms: [a],
+      store,
+      key,
+      notify,
+      poll,
+      sent,
+    } = await setup(t);
+    const room = store.get(key(a));
+    room.deliveryVersion = 1;
+    room.jobs = [{ taskId: randomUUID(), input: 'orca:op', start: Date.now() }];
+    const rows = [{ role: 'user', id: 'orca:op' }, turn('parent', 'orca:op'), message('parent', text.text)];
+    const r = start({ read: async () => rows, files: async () => [] });
+    await r.restore();
+    if (!explicitFirst) await r.poll();
+    notify(a, await r.submit(text), text);
+    await poll(r);
+    await poll(r);
+    assert.deepEqual(sent, [['A', text.text]]);
+  });
+test('提交后同名文件被覆盖时拒绝发送，其他群继续投递', async (t) => {
+  const {
+    start,
+    rooms: [a, b],
+    store,
+    files,
+    notify,
+    poll,
+    sent,
+    logs,
+  } = await setup(t);
+  const r = start(),
+    dir = 'notify/' + a.id;
+  files.push(dir);
+  await mkdir(folder(dir), { recursive: true });
+  const input = { kind: 'file', name: 'shared.pdf' };
+  const receipt = await r.submit(input);
+  store.get([...store.keys()].find((k) => k.endsWith(receipt.id))).time -= 1000;
+  await writeFile(join(folder(dir), input.name), 'replaced');
+  notify(a, receipt, input);
+  notify(b, await r.submit(text), text);
+  await poll(r);
+  assert.deepEqual(sent, [['B', text.text]]);
+  assert.ok(logs.includes('notify.publish_failed'));
+});
+
+test('当前会话意外绑定两群时拒绝路由，不以最近使用的群代替', async (t) => {
+  const {
+    start,
+    rooms: [a, b],
+    store,
+    key,
+    notify,
+    poll,
+    sent,
+  } = await setup(t);
+  store.get(key(b)).id = a.id;
+  const r = start();
+  notify(a, await r.submit(text), text);
+  await poll(r);
+  assert.deepEqual(sent, []);
+});
+test('工具图片与群目录同名成品只发一次，重启不重投', async (t) => {
+  const {
+    start,
+    rooms: [a],
+    store,
+    key,
+    files,
+    notify,
+    poll,
+    sent,
+  } = await setup(t);
+  const room = store.get(key(a)),
+    taskId = randomUUID();
+  room.deliveryVersion = 1;
+  room.jobs = [{ taskId, input: 'orca:op', start: Date.now() }];
+  const rows = [{ role: 'user', id: 'orca:op' }, turn('parent', 'orca:op')];
+  const input = { kind: 'image', name: 'preview.png' };
+  for (const dir of [taskId, 'notify/' + a.id]) {
+    files.push(dir);
+    await mkdir(folder(dir), { recursive: true });
+    await writeFile(join(folder(dir), input.name), Buffer.from('89504e470d0a1a0a', 'hex'));
+  }
+  const r = start({ read: async () => rows });
+  await r.restore();
+  const receipt = await r.submit(input);
+  files.push(receipt.id);
+  notify(a, receipt, input);
+  await poll(r);
+  const next = start();
+  await next.restore();
+  await poll(next);
+  assert.deepEqual(sent, [['A', 'image', 10]]);
 });

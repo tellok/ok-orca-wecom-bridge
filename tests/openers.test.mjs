@@ -1,3 +1,4 @@
+import { accepted } from './receipt.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import lines from '../src/openers.json' with { type: 'json' };
@@ -31,18 +32,25 @@ function setup() {
         r.id = 's';
       },
       prepare: async (_, b, t) => {
-        prompts.push('[wecom:' + t + ']');
+        prompts.push('test');
         return 'test';
       },
-      send: async () => {},
+      send: async (id) => accepted(id, 'u' + (prompts.length - 1)),
       read: async () => rows,
       ...overrides,
     });
   const receive = (r, msgid, chatid = 'room') => r.receive({ msgid, chatid, chattype: 'group', from: { userid: 'a' } });
   function turn(i) {
     rows.push(
-      { id: 'u' + i, role: 'user', text: prompts[i], ordinal: rows.length + 1 },
-      { kind: 'turn', id: 't' + i, opener: 'u' + i, state: 'completed', outcome: 'success', ordinal: rows.length + 2 },
+      { id: 'orca:u' + i, role: 'user', text: prompts[i], ordinal: rows.length + 1 },
+      {
+        kind: 'turn',
+        id: 't' + i,
+        opener: 'orca:u' + i,
+        state: 'completed',
+        outcome: 'success',
+        ordinal: rows.length + 2,
+      },
       { kind: 'message', role: 'assistant', id: 'm' + i, text: '回复' + i, parent: 't' + i, ordinal: rows.length + 3 },
     );
   }

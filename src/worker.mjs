@@ -144,10 +144,6 @@ export default async function activate(orca) {
     await connection.router.rename(group, alias);
     return { message: '群名已保存，刷新后可查看。' };
   });
-  handle('resolve', async ({ key, delivered }) => {
-    await connection.router.resolve(key, delivered);
-    return { message: '已记录，刷新查看投递状态。', pending: connection.router.unknown() };
-  });
   function summary({ bytes, limit, protectedBytes }) {
     return {
       limit,
@@ -168,17 +164,12 @@ export default async function activate(orca) {
   });
   handle('status', async () => ({
     ...summary(await cache.stats()),
-    pending: connection?.router.unknown() || [],
     groups: (await connection?.router.groups()) || [],
     message: [connection?.state || '未连接', warning, ...(connection?.router.status() || [])]
       .filter(Boolean)
       .join('\n'),
     bots: (await cli('bot', 'list')).bots.filter((b) => !b.paused).map((b) => ({ value: b.id, label: b.name })),
   }));
-  handle('retry', async () => {
-    connection?.router.retry();
-    return { message: '已请求重试待发送消息' };
-  });
   handle('stop', async () => {
     disconnect();
     qr = null;

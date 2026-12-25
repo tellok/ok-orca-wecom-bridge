@@ -54,12 +54,12 @@ test('并发入库不超限，申请失败不误删其他仍可用的文件', as
   assert.equal((await cache.stats()).bytes, MiB);
   await assert.rejects(lstat(a.file), { code: 'ENOENT' });
 });
-test('重启恢复所有绑定的任务、待发与未知回执保护，释放后才执行缩容', async (t) => {
+test('重启恢复所有绑定的任务与待发附件保护，释放后才执行缩容', async (t) => {
   const { create, start, storage } = await setup(t);
   const a = await create(),
     b = await create();
-  storage.set('room-a', { jobs: [{ token: a.id }] });
-  storage.set('room-b', { unknown: true, outbox: [{ token: b.id }] });
+  storage.set('room-a', { jobs: [{ taskId: a.id }] });
+  storage.set('room-b', { outbox: [{ taskId: b.id }] });
   for (const x of [a, b]) await writeFile(x.file, Buffer.alloc(800000));
   const cache = await start();
   const info = await cache.resize(1);

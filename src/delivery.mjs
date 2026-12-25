@@ -1,7 +1,6 @@
 import { draw } from './openers.mjs';
-import { deliveryHistory } from './history.mjs';
 import { randomUUID } from 'node:crypto';
-import { deletedChat } from './journal.mjs';
+import { deletedChat, journal } from './journal.mjs';
 import {
   MissingChat,
   launchRoom,
@@ -32,93 +31,6 @@ export function split(text) {
   if (chunk) result.push(chunk);
   return result;
 }
-// A worker can serve several dispatches. Its address and the room are not task IDs.
-// Map each progress scope to ALL the terminal message rows needed to retire it.
-function conclusions(rows, turns, done) {
-  const required = new Map(),
-    finals = new Set(),
-    scopes = new Map();
-  const tails = new Map();
-  for (const row of rows) if (row.parent) tails.set(row.parent, row);
-  const success = (t) =>
-    !t.privateInput && t.owners.size === 1 && t.state === 'completed' && t.outcome === 'success' && !t.workerFailed;
-  const collect = (t) => {
-    const tail = tails.get(t.id);
-    if (tail?.kind !== 'message' || tail.role !== 'assistant' || !tail.id) return;
-    finals.add(tail.id);
-    return tail.id;
-  };
-  for (const turn of turns) {
-    if (turn.continuation) scopes.set(turn.id, hash(turn.token, turn.dispatches));
-  }
-  for (const token of new Set(turns.map((t) => t.token))) {
-    const chain = turns.filter((t) => t.owners.has(token));
-    const root = chain.filter((t) => !t.continuation);
-    if (root.length !== 1 || !success(root[0])) continue;
-    const complete = done.some((j) => j.token === token);
-    const dispatches = new Set(chain.flatMap((t) => [...t.spawned]));
-    if (!dispatches.size) {
-      if (complete && chain.length === 1) {
-        const id = collect(root[0]);
-        if (id) required.set(token, [id]);
-      }
-      continue;
-    }
-    // Nested work can depend on another dispatch. Require the whole chain there.
-    const nested = chain.some((t) => t.continuation && t.spawned.size);
-    const all = [];
-    for (const dispatch of dispatches) {
-      const related = chain.filter((t) => t.dispatches.includes(dispatch));
-      const terminal = related.filter((t) => !t.progress);
-      if (
-        terminal.length !== 1 ||
-        terminal[0] !== related.at(-1) ||
-        related.some((t) => !success(t) || t.dispatches.length !== 1)
-      )
-        continue;
-      const id = collect(terminal[0]);
-      if (!id) continue;
-      all.push(id);
-      if (!nested) required.set(hash(token, [dispatch]), [id]);
-    }
-    if (complete && all.length === dispatches.size && chain.every(success)) {
-      required.set(token, all);
-      if (nested) for (const dispatch of dispatches) required.set(hash(token, [dispatch]), all);
-    }
-  }
-  return { required, finals, scopes };
-}
-
-function recoveryText(item) {
-  const date = new Date(item.start ?? item.time);
-  const stamp = Number.isFinite(date.getTime())
-    ? date.toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(5, 19)
-    : '';
-  const type = item.progress ? '进度' : item.conclusion ? '结论' : '回复';
-  const source = item.start ? ' 的请求' : ' 入箱';
-  return (
-    '【补发' +
-    type +
-    '｜' +
-    stamp +
-    source +
-    ' · ' +
-    hash(item.token || item.id).slice(0, 6) +
-    (item.scope ? ' / ' + item.scope.slice(0, 6) : '') +
-    '】\n' +
-    item.text
-  );
-}
-
-// Keep the evidence on the pending item, even after the job and sent list are released.
-function acknowledge(room, item) {
-  if (room.jobs.length) room.sent.push(item.id);
-  for (const entry of room.outbox || []) {
-    if (entry.token === item.token && entry.remaining?.includes(item.id))
-      entry.remaining = entry.remaining.filter((id) => id !== item.id);
-  }
-}
-
 const post = (ws, target, content) => ws.sendMessage(target, { msgtype: 'markdown', markdown: { content } });
 export function bridge({
   bot,
@@ -133,7 +45,7 @@ export function bridge({
   isDeleted = deletedChat,
   launch = launchRoom,
   send = sendNow,
-  read = deliveryHistory,
+  read = journal,
   prepare = prompt,
   files = images,
   alive = () => true,
@@ -155,26 +67,34 @@ export function bridge({
   // The host validates JSON before writing. structuredClone preserves undefined.
   const save = async (r) => {
     try {
-      await storage.set(prefix + r.key, JSON.parse(JSON.stringify(r)));
+      await storage.set(prefix + r.key, JSON.parse(JSON.stringify({ ...r, deliveryVersion: 1 })));
     } catch (error) {
       log('warn', 'storage.room_failed', { room: r.key, pending: r.jobs.length, code: error?.code });
       throw error;
     }
   };
   const decks = new Map();
-  const ready = (item) => !item.unknown && !item.inFlight;
-  const choice = (r, item) => r.key + ':' + hash(item.id, item.attempts);
-  async function cleanup(r, tokens) {
+  async function cleanup(r, taskIds) {
     if (!r.jobs.length && !r.outbox?.length) active.delete(r.key);
-    const free = tokens.filter(
-      (token) => token && !r.jobs.some((j) => j.token === token) && !r.outbox?.some((i) => i.token === token),
+    const free = taskIds.filter(
+      (taskId) => taskId && !r.jobs.some((j) => j.taskId === taskId) && !r.outbox?.some((i) => i.taskId === taskId),
     );
     if (cache && free.length) await cache.release(free).catch(() => errors.set(r.key, '缓存清理失败'));
   }
   async function restore() {
     for (const key of await storage.keys())
-      if (key.startsWith(prefix)) {
+      if (key.startsWith('notify-' + hash(bot.id, account) + '-')) {
+        await storage.delete(key);
+        log('warn', 'notify.legacy_discarded');
+      } else if (key.startsWith(prefix)) {
         let r = await storage.get(key);
+        if (r.deliveryVersion !== 1) {
+          const pending = r.jobs.length + (r.outbox?.length || 0);
+          if (pending) log('warn', 'room.legacy_discarded', { room: r.key, pending });
+          Object.assign(r, { jobs: [], outbox: [], sent: [], replayInputs: [], deliveryVersion: 1 });
+          delete r.unknown;
+          await save(r);
+        }
         const update = migratedRoom(r);
         if (update && alive()) {
           try {
@@ -185,15 +105,15 @@ export function bridge({
             log('warn', 'room.rename_failed', { room: r.key });
           }
         }
+        // A crash before receiving the host acknowledgement cannot establish ownership.
+        if (r.jobs.some((j) => !j.input)) {
+          log('warn', 'input.unconfirmed', { room: r.key });
+          const orphaned = r.jobs.filter((j) => !j.input).map((j) => j.taskId);
+          r.jobs = r.jobs.filter((j) => j.input);
+          await save(r);
+          await cleanup(r, orphaned);
+        }
         if (r.jobs.length || r.outbox?.length) {
-          for (const item of r.outbox || []) {
-            if (item.inFlight || (r.unknown && item === r.outbox[0])) {
-              item.unknown = true;
-              item.inFlight = false;
-              log('warn', 'outbox.unknown', { room: r.key, token: item.token, attempt: item.attempts });
-            }
-          }
-          delete r.unknown;
           log('info', 'room.restored', {
             room: r.key,
             pending: r.jobs.length,
@@ -227,8 +147,8 @@ export function bridge({
       next.automation = { flags: old.automation.flags, since: Date.now(), cursor: 0, runs: [], finished: [] };
     await save(next);
     active.delete(key);
-    const tokens = [...old.jobs, ...(old.outbox || [])].map((x) => x.token);
-    await cleanup(next, tokens);
+    const taskIds = [...old.jobs, ...(old.outbox || [])].map((x) => x.taskId);
+    await cleanup(next, taskIds);
     if (!alive()) throw Error('已断开');
     const id = await launch(bot);
     if (!id || id === old.id) throw Error('无效的新会话');
@@ -240,7 +160,7 @@ export function bridge({
     return next;
   }
   async function receive(b) {
-    const trace = { message: b.msgid, token: randomUUID() };
+    const trace = { message: b.msgid, taskId: randomUUID() };
     log('info', 'input.received', {
       ...trace,
       group: b.chattype === 'group',
@@ -269,7 +189,7 @@ export function bridge({
           log('warn', 'progress.load_failed', trace);
         }
       }
-      const job = { token: trace.token, start };
+      const job = { taskId: trace.taskId, start };
       log('debug', 'input.ready', { ...trace, pending: r.jobs.length, ms: Date.now() - start });
       const ack = setTimeout(
         () => {
@@ -287,8 +207,8 @@ export function bridge({
       ack.unref?.();
       let stage = 'prepare';
       try {
-        cache?.pin(job.token);
-        const text = await prepare(ws, b, job.token, { cache, log });
+        cache?.pin(job.taskId);
+        const text = await prepare(ws, b, job.taskId, { cache, log });
         stage = 'session';
         log('debug', 'session.ensure', { ...trace, existing: !!r.id });
         if (r.rebuilding) {
@@ -325,12 +245,23 @@ export function bridge({
         await save(r);
         stage = 'send_now';
         log('info', 'agent.send_now', { ...trace, pending: r.jobs.length, ms: Date.now() - start });
-        const receipt = await send(r.id, text);
-        if (receipt?.requestId) job.request = receipt.requestId;
-        log(job.request ? 'info' : 'warn', 'agent.submitted', {
+        const { status, receipt } = await send(r.id, text);
+        const operation = receipt?.chat?.operationId;
+        if (
+          status !== 'accepted' ||
+          receipt?.orcaSessionId !== r.id ||
+          receipt.chat?.sessionId !== r.id ||
+          typeof operation !== 'string' ||
+          !operation.trim() ||
+          r.jobs.some((j) => j.input === 'orca:' + operation)
+        )
+          throw Error('无法核实宿主回执');
+        job.input = 'orca:' + operation;
+        job.request = receipt.requestId;
+        log('info', 'agent.submitted', {
           ...trace,
           request: job.request,
-          receipt: !!job.request,
+          receipt: true,
           ms: Date.now() - start,
         });
         stage = 'save_receipt';
@@ -338,7 +269,12 @@ export function bridge({
       } catch (e) {
         log('error', 'input.failed.' + stage, { ...trace, ms: Date.now() - start, code: e?.code });
         clearTimeout(ack);
-        if (cache && !r.jobs.includes(job)) await cache.release([job.token]).catch(() => {});
+        if (!job.input && r.jobs.includes(job)) {
+          r.jobs.splice(r.jobs.indexOf(job), 1);
+          await save(r).catch(() => {});
+          if (!r.jobs.length && !r.outbox?.length) active.delete(key);
+        }
+        if (cache && !r.jobs.includes(job)) await cache.release([job.taskId]).catch(() => {});
         errors.set(key, '输入未确认，请检查 Orca 与媒体权限');
         if (alive()) await post(ws, r.target, '暂时无法确认输入，请检查「Orca WeCom Bridge」面板。').catch(() => {});
         throw e;
@@ -347,125 +283,28 @@ export function bridge({
   }
 
   // Persist the complete batch before making the first external call.
-  async function enqueue(r, batch) {
-    r.outbox ??= [];
-    const added = batch.filter((x) => !r.sent.includes(x.id) && !r.outbox.some((y) => y.id === x.id));
-    r.outbox.push(...added);
-    try {
-      await save(r);
-    } catch (e) {
-      r.outbox.splice(r.outbox.length - added.length);
-      throw e;
+  // Consume durably before touching the network. Never requeue an ambiguous send.
+  async function drain(r) {
+    while (r.outbox?.length && alive()) {
+      const item = r.outbox.shift();
+      const trace = { room: r.key, taskId: item.taskId || item.id };
+      try {
+        await save(r);
+      } catch (error) {
+        r.outbox.unshift(item);
+        throw error;
+      }
+      try {
+        if (!alive()) throw Error('cancelled');
+        if (item.text) await post(ws, r.target, item.text);
+        else await upload(ws, r.target, item.taskId, item.name, item.kind, item.digest);
+        log('info', 'outbox.sent', trace);
+      } catch (error) {
+        const unknown = /ack timeout|cancelled|ECONNRESET|socket hang up/i.test(error?.message || '');
+        log('warn', unknown ? 'outbox.unknown' : 'outbox.failed', trace);
+      }
+      await cleanup(r, item.text ? [] : [item.taskId]);
     }
-    return added.length;
-  }
-  async function drain(r, failed, deferProgress = false) {
-    while (r.outbox?.length) {
-      const available = (x) => ready(x) && (!failed.has(x) || x.remaining?.length === 0);
-      // Without a proven conclusion, replay newly recovered rows in their original order.
-      const delayed = (x) => x.progress && (x.attempts || (x.recover && x.remaining !== undefined));
-      const item = r.outbox.find((x) => available(x) && !delayed(x)) ?? (!deferProgress && r.outbox.find(available));
-      if (!item) {
-        if (!deferProgress && [...failed].some((x) => r.outbox.includes(x))) throw Error('进度投递失败');
-        break;
-      }
-      if (item.remaining?.length === 0 && delayed(item)) {
-        log('info', 'outbox.superseded', { room: r.key, token: item.token });
-        if (r.jobs.length) r.sent.push(item.id);
-        r.outbox.splice(r.outbox.indexOf(item), 1);
-        await save(r);
-        await cleanup(r, [item.token]);
-        continue;
-      }
-
-      if (!alive()) throw Error('连接已失效');
-      item.attempts = (item.attempts || 0) + 1;
-      item.lastAttempt = Date.now();
-      const trace = { token: item.token, room: r.key, attempt: item.attempts };
-      log('debug', 'outbox.sending', trace);
-      // A legacy full-size chunk may need a second packet after adding the header.
-      // Persist the packet count before sending so manual ACK cannot lose the tail.
-      const retry = item.attempts > 1 || item.recover;
-      const parts = item.text && retry ? split(recoveryText(item)) : [item.text];
-      item.parts = parts.length;
-      item.inFlight = true;
-      try {
-        await save(r);
-      } catch (e) {
-        item.inFlight = false;
-        throw e;
-      }
-      try {
-        if (item.text) {
-          if (retry) log('info', 'outbox.resending', trace);
-          await post(ws, r.target, parts[item.part || 0]);
-        } else await upload(ws, r.target, item.token, item.name, item.kind, item.digest);
-      } catch (e) {
-        item.inFlight = false;
-        item.unknown = /ack timeout|cancelled|ECONNRESET|socket hang up/i.test(e?.message || '');
-        log('error', item.unknown ? 'outbox.unknown' : 'outbox.failed', {
-          ...trace,
-          code: e?.code,
-          ms: Date.now() - item.lastAttempt,
-        });
-        if (!item.unknown) {
-          if (!item.progress) throw e;
-          failed.add(item);
-          await save(r);
-          continue;
-        }
-        await save(r);
-        log('warn', 'delivery.paused', trace);
-        continue;
-      }
-      if ((item.part || 0) + 1 < item.parts) {
-        item.part = (item.part || 0) + 1;
-        item.inFlight = false;
-        await save(r);
-        continue;
-      }
-      log('info', 'outbox.sent', { ...trace, ms: Date.now() - item.lastAttempt });
-      acknowledge(r, item);
-      r.outbox.splice(r.outbox.indexOf(item), 1);
-      for (const j of r.jobs) if (j.token === item.token) j.notified = true;
-      await save(r);
-      await cleanup(r, [item.token]);
-    }
-  }
-  async function accept({ kind, token, text, name }) {
-    const r = [...active.values()].find((r) => r.jobs.some((j) => j.token === token));
-    if (!r || !alive()) return null;
-    return serial(r.key, async () => {
-      const job = r.jobs.find((j) => j.token === token);
-      if (active.get(r.key) !== r || !job || !alive()) return null;
-      const time = Date.now();
-      let batch;
-      if (['text', 'progress'].includes(kind) && typeof text === 'string' && text.trim() && text.length <= 12000) {
-        const key = hash(token, text.trim());
-        batch = split(text.trim()).map((text, i) => ({
-          id: hash(key, 0, i),
-          text,
-          time,
-          token,
-          start: job.start,
-          progress: kind === 'progress',
-        }));
-      } else if (['image', 'file'].includes(kind) && typeof name === 'string' && name.length <= 180) {
-        const digest = checksum(await attachment(token, name, kind));
-        batch = [{ id: token + name, kind, token, name, digest, time }];
-      } else return null;
-      const original = job.echoes;
-      job.echoes = [...(original || [])];
-      if (batch[0].text && !job.echoes.includes(hash(text.trim()))) job.echoes.push(hash(text.trim()));
-      let count;
-      try {
-        count = await enqueue(r, batch);
-      } catch (e) {
-        job.echoes = original || [];
-        throw e;
-      }
-      return { id: hash(batch[0].id), status: count ? 'queued' : 'duplicate' };
-    });
   }
   async function tick(r) {
     if (
@@ -473,7 +312,7 @@ export function bridge({
       !alive() ||
       r.retry > Date.now() ||
       locks.has(r.key) ||
-      (!r.jobs.length && !r.outbox?.some(ready))
+      (!r.jobs.length && !r.outbox?.length)
     )
       return;
     const pending = Promise.withResolvers();
@@ -481,111 +320,96 @@ export function bridge({
     let stage = 'flush';
     try {
       const jobs = [...r.jobs];
-      const failed = new Set();
-      await drain(r, failed, jobs.length > 0);
+      await drain(r);
       if (!jobs.length) {
         errors.delete(r.key);
         return;
       }
-      const trace = { room: r.key, token: jobs[0].token, pending: jobs.length };
+      const trace = { room: r.key, taskId: jobs[0].taskId, pending: jobs.length };
       stage = 'history';
-      const rows = await read(r.id, r.after, jobs, undefined, undefined, (event) => log('debug', event, trace));
+      const rows = await read(r.id, r.after);
       stage = 'outputs';
-      const live = new Set(jobs.map((j) => j.token));
-      const parsed = outputs(rows, [...live, ...(r.replayInputs || [])]);
+      const live = new Set(jobs.map((j) => j.taskId));
+      const inputs = new Map([...(r.replayInputs || []), ...jobs.map((j) => [j.input, j.taskId])]);
+      const parsed = outputs(rows, inputs);
       const { waiting, inline } = parsed;
-      const turns = parsed.turns.filter((t) => [...t.owners].some((token) => live.has(token)));
-      const result = parsed.result.filter((row) => live.has(row.token));
-      for (const token of inline) if (live.has(token)) log('debug', 'input.inline', { room: r.key, token });
+      const turns = parsed.turns.filter((t) => [...t.owners].some((taskId) => live.has(taskId)));
+      const result = parsed.result.filter((row) => live.has(row.taskId));
+      for (const taskId of inline) if (live.has(taskId)) log('debug', 'input.inline', { room: r.key, taskId });
       log('debug', 'history.matched', { ...trace, rows: rows.length, turns: turns.length, outputs: result.length });
       for (const job of jobs) {
-        if (!waiting.has(job.token)) continue;
+        if (!waiting.has(job.taskId)) continue;
         job.delegated = true;
-        log('debug', 'delegation.waiting', { room: r.key, token: job.token });
+        log('debug', 'delegation.waiting', { room: r.key, taskId: job.taskId });
       }
       for (const turn of turns)
         if (turn.continuation)
           log('debug', turn.progress ? 'delegation.progress' : 'delegation.matched', {
             room: r.key,
-            token: turn.token,
+            taskId: turn.taskId,
           });
       const last = turns.at(-1);
       const finished =
         last && turns.every((t) => ['completed', 'failed', 'cancelled', 'interrupted'].includes(t.state));
       // An ordinal before the latest response is not evidence of processing.
-      const settled = jobs.filter(({ token }) => {
-        const related = turns.filter((t) => t.owners.has(token));
+      const settled = jobs.filter(({ taskId }) => {
+        const related = turns.filter((t) => t.owners.has(taskId));
         return (
           related.some((t) => !t.continuation) &&
           related.every((t) => ['completed', 'failed', 'cancelled', 'interrupted'].includes(t.state))
         );
       });
-      const done = settled.filter((j) => !waiting.has(j.token));
+      const done = settled.filter((j) => !waiting.has(j.taskId));
       for (const job of jobs)
-        if (inline.has(job.token) && !done.includes(job))
-          log('debug', 'delegation.inline_retained', { room: r.key, token: job.token, pending: waiting.size });
-      const { required, finals, scopes } = conclusions(rows, turns, done);
-      const proofs = new Map();
-      const progressTurns = new Set(turns.filter((t) => t.progress).map((t) => t.id));
-      const lastTool = new Map();
-      for (const row of rows)
-        if (row.parent && ['tool', 'tool-call', 'agent-start'].includes(row.kind))
-          lastTool.set(row.parent, row.ordinal);
-      const batch = [],
-        counts = new Map();
+        if (inline.has(job.taskId) && !done.includes(job))
+          log('debug', 'delegation.inline_retained', { room: r.key, taskId: job.taskId, pending: waiting.size });
+      const batch = [];
+      const notified = new Set(r.notified);
+      const scopeFor = (job, parent) =>
+        inline.has(job.taskId) && !turns.find((t) => t.id === parent)?.continuation ? hash(parent, job.input) : parent;
+      let matched = false;
       for (const row of result) {
-        const key = hash(row.token, row.text.trim());
-        const count = counts.get(key) || 0;
-        counts.set(key, count + 1);
-        const job = jobs.find((j) => j.token === row.token);
-        const conclusion = finals.has(row.id);
-        const echo = !count && job.echoes?.includes(hash(row.text.trim()));
-        const parts = split(echo ? row.text.trim() : row.text);
-        const ids = parts.map((_, i) => hash(key, count, i));
-        if (conclusion) proofs.set(row.id, ids);
-        if (echo) continue;
-        for (const [i, text] of parts.entries()) {
-          if (!r.sent.includes(row.id + '-' + i))
-            batch.push({
-              id: ids[i],
-              token: row.token,
-              text,
-              time: Date.now(),
-              start: job.start,
-              recover: !!job.recover,
-              conclusion,
-              scope: scopes.get(row.parent) ?? null,
-              progress: !conclusion && (progressTurns.has(row.parent) || lastTool.get(row.parent) > row.ordinal),
-            });
+        const owner = jobs.find((j) => j.taskId === row.taskId);
+        const scope = scopeFor(owner, row.parent);
+        const echo = notificationId(r.id, scope, hash('text', row.text.trim()));
+        const id = hash(row.taskId, row.id);
+        if (r.sent.includes(id)) continue;
+        if (notified.has(echo)) {
+          log('debug', 'outbox.duplicate', { room: r.key, taskId: row.taskId });
+          continue;
         }
+        notified.add(echo);
+        batch.push({ id, taskId: row.taskId, text: row.text });
       }
       // A missing output directory must not abort an entire room's text batch.
       let scanError;
-      for (const job of settled) {
-        if (turns.some((t) => t.privateInput && t.owners.has(job.token))) continue;
+      for (const job of done) {
+        if (turns.some((t) => t.privateInput && t.owners.has(job.taskId))) continue;
         let names;
         try {
-          names = await files(job.token);
+          names = await files(job.taskId);
         } catch (error) {
           const missing = error?.code === 'ENOENT';
-          log('warn', missing ? 'attachments.missing' : 'attachments.scan_failed', { room: r.key, token: job.token });
+          log('warn', missing ? 'attachments.missing' : 'attachments.scan_failed', { room: r.key, taskId: job.taskId });
           if (!missing) scanError = error || Error('附件扫描失败');
           continue;
         }
         for (const name of names) {
           try {
-            const id = job.token + name;
-            if (!r.sent.includes(id) && !r.outbox?.some((item) => item.id === id))
-              batch.push({
-                id,
-                kind: 'image',
-                token: job.token,
-                name,
-                time: Date.now(),
-                digest: checksum(await attachment(job.token, name, 'image')),
-              });
+            const id = job.taskId + name;
+            if (r.sent.includes(id)) continue;
+            const turn = turns.find((t) => !t.continuation && t.owners.has(job.taskId));
+            const echo = notificationId(r.id, scopeFor(job, turn.id), hash('image', name));
+            if (notified.has(echo)) {
+              matched = true;
+              log('debug', 'outbox.duplicate', { room: r.key, taskId: job.taskId });
+              continue;
+            }
+            const digest = checksum(await attachment(job.taskId, name, 'image'));
+            notified.add(echo);
+            batch.push({ id, kind: 'image', taskId: job.taskId, name, digest });
           } catch (error) {
-            log('warn', 'attachments.check_failed', { room: r.key, token: job.token });
+            log('warn', 'attachments.check_failed', { room: r.key, taskId: job.taskId });
             scanError = error || Error('附件校验失败');
           }
         }
@@ -594,40 +418,33 @@ export function bridge({
         !scanError &&
         finished &&
         !last.privateInput &&
-        !waiting.has(last.token) &&
-        (last.state !== 'completed' || (!r.sent.length && !batch.length))
+        !waiting.has(last.taskId) &&
+        (last.state !== 'completed' ||
+          (!r.sent.length && !batch.length && !matched && !result.length && !jobs.some((j) => j.notified)))
       )
         batch.push({
-          id: 'notice-' + last.token,
+          id: 'notice-' + last.taskId,
           text: '本轮已结束，未能正常完成回复，请检查 Orca。',
           time: Date.now(),
         });
       await serial(r.key, async () => {
         stage = 'enqueue';
-        const progressIds = new Map(batch.filter((x) => x.progress).map((x) => [x.id, x.scope]));
-        const finalIds = new Set([...proofs.values()].flat());
-        for (const item of [...(r.outbox || []), ...batch]) {
-          if (progressIds.has(item.id)) {
-            item.progress = true;
-            item.scope = progressIds.get(item.id) ?? null;
-          }
-          if (finalIds.has(item.id)) {
-            delete item.remaining;
-            item.progress = false;
-            item.conclusion = true;
-          } else if (item.progress && jobs.some((j) => j.token === item.token)) {
-            const evidence = required.get(item.scope || item.token);
-            if (evidence?.every((id) => proofs.has(id)))
-              item.remaining = evidence.flatMap((id) => proofs.get(id)).filter((id) => !r.sent.includes(id));
-            else delete item.remaining;
-          }
+        const next = { ...r, outbox: [...(r.outbox || [])], sent: [...r.sent], notified: [...notified].slice(-2000) };
+        for (const item of batch) {
+          if (next.sent.includes(item.id)) continue;
+          next.sent.push(item.id);
+          if (item.text)
+            split(item.text).forEach((text, i) => next.outbox.push({ ...item, id: hash(item.id, i), text }));
+          else next.outbox.push(item);
         }
-        for (const job of jobs)
-          if (batch.some((x) => x.token === job.token && !r.sent.includes(x.id))) delete job.recover;
-        if (batch.length) await enqueue(r, batch);
+        if (next.sent.length !== r.sent.length) {
+          await save(next);
+          Object.assign(r, next);
+          for (const job of jobs) if (batch.some((item) => item.taskId === job.taskId)) job.notified = true;
+        }
       });
       stage = 'send';
-      await drain(r, failed);
+      await drain(r);
       if (scanError) {
         stage = 'attachments';
         throw scanError;
@@ -641,15 +458,15 @@ export function bridge({
         return;
       }
       await serial(r.key, async () => {
-        if (r.outbox?.some(ready) || !done.length) return;
+        if (r.outbox?.length || !done.length) return;
         const next = { ...r, jobs: r.jobs.filter((j) => !done.includes(j)), retry: 0, failures: 0 };
         // Reconstruct partially retired shared turns after restart without
         // authorizing tools or replaying output for retired inputs.
         const shared = turns.filter(
-          (t) => !t.continuation && t.owners.size > 1 && next.jobs.some((j) => t.owners.has(j.token)),
+          (t) => !t.continuation && t.owners.size > 1 && next.jobs.some((j) => t.owners.has(j.taskId)),
         );
-        next.replayInputs = [...new Set(shared.flatMap((t) => [...t.owners]))].filter(
-          (token) => !next.jobs.some((j) => j.token === token),
+        next.replayInputs = [...inputs].filter(
+          ([, t]) => shared.some((turn) => turn.owners.has(t)) && !next.jobs.some((j) => j.taskId === t),
         );
         if (!next.jobs.length) {
           delete next.after;
@@ -658,40 +475,39 @@ export function bridge({
         await save(next);
         Object.assign(r, next);
         for (const job of done)
-          log('info', 'input.finished', { room: r.key, token: job.token, ms: Date.now() - job.start });
+          log('info', 'input.finished', { room: r.key, taskId: job.taskId, ms: Date.now() - job.start });
+        for (const job of done) job.notified = true;
         errors.delete(r.key);
         await cleanup(
           r,
-          done.map((j) => j.token),
+          done.map((j) => j.taskId),
         );
       });
     } catch (error) {
-      if (['history', 'outputs', 'enqueue'].includes(stage)) for (const job of r.jobs) job.recover = true;
-      log('warn', 'delivery.failed.' + stage, { room: r.key, token: r.jobs[0]?.token, code: error?.code });
+      log('warn', 'delivery.failed.' + stage, { room: r.key, taskId: r.jobs[0]?.taskId, code: error?.code });
       r.retry = Date.now() + Math.min(60000, 1000 * 2 ** Math.min(6, r.failures || 0));
       r.failures = (r.failures || 0) + 1;
       log('warn', 'delivery.retry', {
         room: r.key,
-        token: r.jobs[0]?.token,
+        taskId: r.jobs[0]?.taskId,
         attempt: r.failures,
         delay: r.retry - Date.now(),
       });
-      errors.set(r.key, '读取或回传失败，自动重试中');
+      errors.set(r.key, '读取或存储异常，稍后重新检查');
       await save(r).catch(() => {});
     } finally {
       polling.delete(r.key);
       pending.resolve();
     }
   }
-  const requests = 'notify-' + hash(bot.id, account) + '-';
+  const requests = 'call-' + hash(bot.id, account) + '-';
   async function submit(input) {
-    if (input?.notify !== true) return accept(input);
-    if (!alive() || Object.keys(input).length !== 3) return null;
+    if (!alive() || !input || Object.keys(input).length !== 2 || !Object.hasOwn(input, 'kind')) return null;
     const { kind } = input;
     const digest = fingerprint(kind, input);
     const id = randomUUID();
     await storage.set(requests + id, { id, kind, digest, time: Date.now() });
-    log('info', 'notify.pending', { token: id });
+    log('info', 'notify.pending', { taskId: id });
     return { id, status: 'pending' };
   }
   async function settings(key, flags) {
@@ -718,7 +534,7 @@ export function bridge({
     return serial(key, async () => {
       const r = active.get(key) || (await storage.get(prefix + key));
       if (!alive() || !r?.group || r.id !== id || r.key !== key || r.target !== snapshot.target) throw Error();
-      const next = structuredClone(r);
+      const next = { ...r, outbox: [...(r.outbox || [])], notified: [...(r.notified || [])] };
       if (auto) {
         if (
           !r.automation?.flags.enabled ||
@@ -728,21 +544,26 @@ export function bridge({
           return;
         next.automation = snapshot.automation;
       }
-      next.notified ??= [];
-      next.outbox ??= [];
+
       const added = [];
       for (const e of events) {
-        if (next.notified.includes(e.id)) continue;
+        if (next.notified.includes(e.id)) {
+          log('debug', 'notify.duplicate', { room: key, taskId: e.id });
+          continue;
+        }
         next.notified = [...next.notified.slice(-1999), e.id];
         const time = Date.now();
-        if (e.text) split(e.text).forEach((text, i) => next.outbox.push({ id: hash(e.id, i), text, time }));
+        if (e.text)
+          split(e.text).forEach((text, i) =>
+            next.outbox.push({ id: hash(e.id, i), taskId: e.taskId || e.id, text, time }),
+          );
         else {
-          cache?.pin(e.token);
+          cache?.pin(e.taskId);
           try {
-            const digest = await stageNotification(id, e.token, e.name, e.kind);
-            next.outbox.push({ id: e.id, token: e.token, kind: e.kind, name: e.name, time, digest });
+            const digest = await stageNotification(id, e.taskId, e.name, e.kind, e.time);
+            next.outbox.push({ id: e.id, taskId: e.taskId, kind: e.kind, name: e.name, time, digest });
           } catch (err) {
-            await cache?.release([e.token]);
+            await cache?.release([e.taskId]);
             throw err;
           }
         }
@@ -752,12 +573,12 @@ export function bridge({
       try {
         await save(next);
       } catch (error) {
-        await cache?.release(added.filter((e) => !e.text).map((e) => e.token));
+        await cache?.release(added.filter((e) => !e.text).map((e) => e.taskId));
         throw error;
       }
       Object.assign(r, next);
       if (r.outbox.length) active.set(key, r);
-      for (const e of added) log('info', 'notify.' + e.phase, { room: key, token: e.token || e.id });
+      for (const e of added) log('info', 'notify.' + e.phase, { room: key, taskId: e.taskId || e.id });
     });
   }
   let scanning = false;
@@ -778,12 +599,14 @@ export function bridge({
           rooms.push(room);
       }
       const unique = rooms.filter((r) => rooms.filter((x) => x.id === r.id).length === 1);
+      // Read proofs in order, but let unrelated rooms commit independently.
+      const publications = [];
       for (const key of keys.filter((k) => k.startsWith(requests))) {
         const p = await storage.get(key);
         if (!p) continue;
         try {
           if (Date.now() - p.time > 120000) {
-            log('warn', 'notify.expired', { token: p.id });
+            log('warn', 'notify.expired', { taskId: p.id });
           } else {
             const match = await verify(
               p,
@@ -792,22 +615,29 @@ export function bridge({
             const room = unique.find((r) => r.id === match?.session);
             if (!room) continue;
             const event = {
-              id: notificationId(room.id, match.parent, p.digest),
+              id: notificationId(room.id, match.inline ? hash(match.parent, match.inline) : match.parent, p.digest),
               phase: 'explicit',
-              token: p.id,
+              taskId: p.id,
               kind: p.kind,
+              time: p.time,
             };
-            if (p.kind === 'text') event.text = match.text.trim();
+            if (['text', 'progress'].includes(p.kind)) event.text = match.text.trim();
             else event.name = match.name;
-            await publish(room, [event]);
+            publications.push(
+              publish(room, [event])
+                .then(() => storage.delete(key))
+                .catch(() => log('warn', 'notify.publish_failed', { taskId: p.id })),
+            );
+            continue;
           }
           await storage.delete(key);
         } catch {
-          log('warn', 'notify.check_failed', { token: p.id });
+          log('warn', 'notify.check_failed', { taskId: p.id });
         }
       }
-      await Promise.all(
-        unique
+      await Promise.all([
+        ...publications,
+        ...unique
           .filter((r) => r.automation?.flags.enabled)
           .map(async (room) => {
             try {
@@ -818,7 +648,7 @@ export function bridge({
               log('warn', 'notify.schedule_failed', { room: room.key });
             }
           }),
-      );
+      ]);
     } finally {
       scanning = false;
     }
@@ -826,7 +656,10 @@ export function bridge({
   async function groups() {
     const list = [];
     for (const key of await storage.keys())
-      if (key.startsWith(prefix)) {
+      if (key.startsWith('notify-' + hash(bot.id, account) + '-')) {
+        await storage.delete(key);
+        log('warn', 'notify.legacy_discarded');
+      } else if (key.startsWith(prefix)) {
         const room = await storage.get(key);
         if (room.group) list.push({ label: room.title, value: room.key });
       }
@@ -850,76 +683,23 @@ export function bridge({
     submit,
     settings,
     scan,
-    accept,
-    unknown: () =>
-      [...active.values()].flatMap((r) =>
-        (r.outbox || [])
-          .filter((item) => item.unknown)
-          .map((item) => {
-            const value = choice(r, item);
-            const type =
-              item.remaining?.length === 0
-                ? '进度（结论已送出，不再补发）'
-                : item.text
-                  ? '文字'
-                  : item.kind === 'image'
-                    ? '图片'
-                    : '文件';
-            return {
-              value,
-              label: [r.title, type, new Date(item.lastAttempt || item.time).toLocaleString(), value.slice(-8)].join(
-                ' · ',
-              ),
-            };
-          }),
-      ),
-    resolve: async (value, delivered) => {
-      const key = value.split(':')[0];
-      return serial(key, async () => {
-        const r = active.get(key);
-        const index = r?.outbox?.findIndex((item) => item.unknown && choice(r, item) === value);
-        if (!(index >= 0) || polling.has(key) || typeof delivered !== 'boolean') throw Error();
-        const next = structuredClone(r);
-        const item = next.outbox[index];
-        if (delivered && (item.part || 0) + 1 < item.parts) {
-          item.part = (item.part || 0) + 1;
-          item.unknown = false;
-          next.retry = 0;
-        } else if (delivered) {
-          next.outbox.splice(index, 1);
-          acknowledge(next, item);
-        } else {
-          item.recover = true;
-          item.unknown = false;
-          next.retry = 0;
-        }
-        await save(next);
-        Object.assign(r, next);
-        await cleanup(r, [item.token]);
-      });
-    },
     event: async ({ sessionId }) => {
       if (sessionId) await Promise.all([...active.values()].filter((r) => r.id === sessionId).map(tick));
     },
-    flush: () => Promise.all([...active.values()].filter((r) => r.outbox?.some(ready)).map(tick)),
+    flush: () => Promise.all([...active.values()].filter((r) => r.outbox?.length).map(tick)),
     groups,
     rename,
     receive,
     restore,
     poll: () => Promise.all([...active.values()].map(tick)),
-    retry: () => {
-      for (const r of active.values()) r.retry = 0;
-    },
     status: () =>
       [...new Set([...active.keys(), ...errors.keys()])].map(
         (k) =>
           (active.get(k)?.title || k.slice(0, 8)) +
           ' ' +
           (errors.get(k) || (active.get(k)?.jobs.length ? '处理中' : '待处理')) +
-          ' · 回执不明 ' +
-          (active.get(k)?.outbox?.filter((item) => item.unknown).length || 0) +
           ' · 待发 ' +
-          (active.get(k)?.outbox?.filter(ready).length || 0),
+          (active.get(k)?.outbox?.length || 0),
       ),
   };
 }
