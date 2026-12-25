@@ -28889,8 +28889,10 @@ function workerNotices(row, pending) {
 }
 function outputs(rows, tokens) {
   const prompts = /* @__PURE__ */ new Map(), turns = /* @__PURE__ */ new Map(), pending = /* @__PURE__ */ new Map(), replies = /* @__PURE__ */ new Map(), result = [], tails = /* @__PURE__ */ new Map();
+  const segments = /* @__PURE__ */ new Map(), authors = /* @__PURE__ */ new Map(), inline = /* @__PURE__ */ new Set();
+  const openers = new Set(rows.filter((r) => r.kind === "turn").map((r) => r.opener));
   let current;
-  for (const row of rows) {
+  for (const [index, row] of rows.entries()) {
     if (row.parent) tails.set(row.parent, row.ordinal);
     if (row.role === "user") {
       if (row.origin?.kind === "agent") {
@@ -28898,7 +28900,17 @@ function outputs(rows, tokens) {
         if (tasks.length) replies.set(row.id, tasks);
       } else {
         const token = tokens.find((t) => row.text.startsWith("[wecom:" + t + "]"));
-        if (token) prompts.set(row.id, token);
+        if (token) {
+          prompts.set(row.id, token);
+          const next = rows[index + 1];
+          const adjacent = !row.parent && current && next?.role === "assistant" && next.parent === current.id;
+          const parent = adjacent ? current : turns.get(row.parent);
+          if (parent && !parent.continuation && !openers.has(row.id) && !parent.owners.has(token)) {
+            parent.owners.add(token);
+            inline.add(token);
+            segments.set(parent.id, { token, owners: /* @__PURE__ */ new Set([token]) });
+          }
+        }
       }
     }
     if (row.kind === "turn") {
@@ -28918,20 +28930,23 @@ function outputs(rows, tokens) {
         progress: tasks?.some((m) => !m.terminal)
       };
       turns.set(row.id, current);
+      segments.set(row.id, { token, owners: new Set(owners) });
       for (const { task, terminal } of tasks || []) {
         if (terminal) pending.delete(task.dispatch);
         else for (const owner of owners) task.tokens.add(owner);
       }
     }
+    if (row.role === "assistant") authors.set(row, segments.get(row.parent)?.token);
     if (row.kind === "tool-call" && row.followUp) {
       const owner = turns.get(row.parent);
       if (!owner) continue;
+      const segment = segments.get(owner.id);
       const { dispatch, worker } = row.followUp;
       owner.spawned.add(dispatch);
       const task = pending.get(dispatch);
-      if (!task) pending.set(dispatch, { dispatch, worker, token: owner.token, tokens: new Set(owner.owners) });
+      if (!task) pending.set(dispatch, { dispatch, worker, token: segment.token, tokens: new Set(segment.owners) });
       else if (task.worker.address === worker.address && task.worker.orcaSessionId === worker.orcaSessionId)
-        for (const token of owner.owners) task.tokens.add(token);
+        for (const token of segment.owners) task.tokens.add(token);
     }
     if (row.kind === "agent-start") {
       const owner = row.parent ? turns.get(row.parent) : current;
@@ -28943,8 +28958,8 @@ function outputs(rows, tokens) {
         pending.set(row.dispatch, {
           dispatch: row.dispatch,
           worker: row.worker,
-          token: owner.token,
-          tokens: new Set(owner.owners)
+          token: segments.get(owner.id).token,
+          tokens: new Set(segments.get(owner.id).owners)
         });
     }
   }
@@ -28952,9 +28967,15 @@ function outputs(rows, tokens) {
     const turn = turns.get(row.parent);
     if (!turn || row.role !== "assistant" || row.kind !== "message" || !row.text.trim()) continue;
     if (row.text.trim() === "Viewed image") continue;
-    if (turn.state === "completed" || tails.get(turn.id) > row.ordinal) result.push({ ...row, token: turn.token });
+    if (turn.state === "completed" || tails.get(turn.id) > row.ordinal)
+      result.push({ ...row, token: authors.get(row) ?? turn.token });
   }
-  return { result, turns: [...turns.values()], waiting: new Set([...pending.values()].flatMap((t) => [...t.tokens])) };
+  return {
+    result,
+    inline,
+    turns: [...turns.values()],
+    waiting: new Set([...pending.values()].flatMap((t) => [...t.tokens]))
+  };
 }
 
 // src/openers.json
@@ -29785,10 +29806,12 @@ function bridge({
       stage = "history";
       const rows = await read(r.id, r.after, jobs, void 0, void 0, (event) => log("debug", event, trace));
       stage = "outputs";
-      const { result, turns, waiting } = outputs(
-        rows,
-        jobs.map((j) => j.token)
-      );
+      const live = new Set(jobs.map((j) => j.token));
+      const parsed = outputs(rows, [...live, ...r.replayInputs || []]);
+      const { waiting, inline } = parsed;
+      const turns = parsed.turns.filter((t) => [...t.owners].some((token) => live.has(token)));
+      const result = parsed.result.filter((row) => live.has(row.token));
+      for (const token of inline) if (live.has(token)) log("debug", "input.inline", { room: r.key, token });
       log("debug", "history.matched", { ...trace, rows: rows.length, turns: turns.length, outputs: result.length });
       for (const job of jobs) {
         if (!waiting.has(job.token)) continue;
@@ -29803,12 +29826,14 @@ function bridge({
           });
       const last = turns.at(-1);
       const finished = last && turns.every((t) => ["completed", "failed", "cancelled", "interrupted"].includes(t.state));
-      const direct = turns.findLast((t) => !t.continuation);
-      const end = finished && direct ? rows.reduce((n, x) => x.parent === direct.id || x.id === direct.id ? Math.max(n, x.ordinal) : n, 0) : 0;
-      const settled = jobs.filter(
-        (j) => rows.some((x) => x.role === "user" && x.ordinal <= end && x.text.startsWith("[wecom:" + j.token + "]"))
-      );
+      const settled = jobs.filter(({ token }) => {
+        const related = turns.filter((t) => t.owners.has(token));
+        return related.some((t) => !t.continuation) && related.every((t) => ["completed", "failed", "cancelled", "interrupted"].includes(t.state));
+      });
       const done = settled.filter((j) => !waiting.has(j.token));
+      for (const job of jobs)
+        if (inline.has(job.token) && !done.includes(job))
+          log("debug", "delegation.inline_retained", { room: r.key, token: job.token, pending: waiting.size });
       const { required, finals, scopes } = conclusions(rows, turns, done);
       const proofs = /* @__PURE__ */ new Map();
       const progressTurns = new Set(turns.filter((t) => t.progress).map((t) => t.id));
@@ -29909,7 +29934,7 @@ function bridge({
         throw scanError;
       }
       stage = "finish";
-      if (!finished) {
+      if (!finished && !done.length) {
         if (Date.now() - jobs[0].start > 6e4 && !last) {
           if (!errors.has(r.key)) log("warn", "history.unmatched", trace);
           errors.set(r.key, "\u672A\u5339\u914D\u5230\u672C\u8F6E\u8F93\u5165\uFF0C\u8BF7\u6838\u5BF9\u4F1A\u8BDD");
@@ -29919,6 +29944,12 @@ function bridge({
       await serial(r.key, async () => {
         if (r.outbox?.some(ready) || !done.length) return;
         const next = { ...r, jobs: r.jobs.filter((j) => !done.includes(j)), retry: 0, failures: 0 };
+        const shared = turns.filter(
+          (t) => !t.continuation && t.owners.size > 1 && next.jobs.some((j) => t.owners.has(j.token))
+        );
+        next.replayInputs = [...new Set(shared.flatMap((t) => [...t.owners]))].filter(
+          (token) => !next.jobs.some((j) => j.token === token)
+        );
         if (!next.jobs.length) {
           delete next.after;
           next.sent = [];

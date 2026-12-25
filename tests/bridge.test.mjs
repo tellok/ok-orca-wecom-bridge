@@ -6,7 +6,7 @@ import { hash, route, outputs, sendNow, ensureRoom } from '../src/session.mjs';
 import { bridge, split } from '../src/delivery.mjs';
 import { parts, prompt, folder, images, upload } from '../src/media.mjs';
 import { randomUUID } from 'node:crypto';
-import { rm, writeFile, symlink } from 'node:fs/promises';
+import { mkdir, rm, writeFile, symlink } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 const bot = { id: 'bot', workspace: 'w', agent: 'codex' };
 const body = { chattype: 'group', chatid: '12345678abc', chatname: '设计', msgid: '1', from: { userid: 'a' } };
@@ -565,4 +565,113 @@ test('恢复旧群只改名一次，跳过关闭会话并保留手工标题和�
   assert.equal(rooms.get(prefix + 'closed').title, old.title);
   assert.equal(rooms.get(prefix + 'manual').alias, '手动名称');
   assert.equal((await next.groups()).find((x) => x.value === 'alias').label, '企业微信-产品-组-678abc');
+});
+
+async function inlineJobs(shared) {
+  const { start, calls, rows, sent } = rig();
+  const media = [],
+    events = [];
+  const make = () =>
+    start({
+      files: images,
+      log: (_, event) => events.push(event),
+      ws: {
+        sendMessage: async (_, m) => sent.push(m.markdown.content),
+        uploadMedia: async (buf) => ({ media_id: buf.at(-1) }),
+        sendMediaMessage: async (...args) => media.push(args),
+      },
+    });
+  const r = make();
+  await r.receive(body);
+  await r.receive({ ...body, msgid: '2' });
+  const tokens = calls.map(([, text]) => text.slice(7, 43));
+  const add = (row) => rows.push({ ...row, ordinal: rows.length + 1 });
+  const turn = (id, opener, state = 'completed') => add({ kind: 'turn', id, opener, state, outcome: 'success' });
+  const other = { address: 'another', orcaSessionId: 'another-id' };
+  add({ kind: 'message', role: 'user', id: 'a', text: calls[0][1] });
+  turn('root', 'a');
+  add({ kind: 'tool-call', parent: 'root', followUp: { worker, dispatch: 'first' } });
+  add({ kind: 'message', role: 'user', id: 'b', parent: 'root', text: calls[1][1] });
+  add({
+    kind: 'tool-call',
+    parent: 'root',
+    followUp: shared ? { worker, dispatch: 'first' } : { worker: other, dispatch: 'second' },
+  });
+  add({ kind: 'message', role: 'assistant', parent: 'root', id: 'progress', text: '开始处理' });
+  const finish = (first, state) => {
+    const d = first ? 'first' : 'second';
+    add(notice('n' + d, d, 0, first ? worker : other));
+    turn('t' + d, 'n' + d, state);
+    add({ kind: 'message', role: 'assistant', parent: 't' + d, id: 'm' + d, text: d });
+  };
+  return { make, r, tokens, media, events, finish, rows, sent };
+}
+
+test('同轮追问共享委派时保留两份凭证，重启后五张图只交付一次', async (t) => {
+  const { make, r, tokens, media, events, finish, rows, sent } = await inlineJobs(true);
+  await r.poll();
+  assert.ok(events.includes('input.inline') && events.includes('delegation.inline_retained'));
+  assert.ok(!events.includes('input.finished'));
+  const router = make();
+  await router.restore();
+  finish(true, 'running');
+  await router.poll();
+  const token = tokens[1],
+    out = folder(token);
+  await mkdir(out, { recursive: true });
+  t.after(() => rm(dirname(out), { recursive: true, force: true }));
+  for (let i = 1; i <= 5; i++) {
+    const name = i + '.png';
+    await writeFile(join(out, name), Buffer.concat([png, Buffer.from([i])]));
+    const item = { token, name, kind: 'image' };
+    assert.equal((await router.accept(item)).status, 'queued');
+    assert.equal((await router.accept(item)).status, 'duplicate');
+  }
+  rows.at(-2).state = 'completed';
+  const next = make();
+  await next.restore();
+  await next.poll();
+  await next.poll();
+  assert.deepEqual(
+    media,
+    [1, 2, 3, 4, 5].map((id) => [body.chatid, 'image', id]),
+  );
+  assert.deepEqual(sent, ['开始处理', 'first']);
+  assert.deepEqual(next.status(), []);
+  assert.equal(events.filter((e) => e === 'input.finished').length, 2);
+});
+
+for (const first of [true, false])
+  test('同轮独立委派先完成第' + (first ? '一' : '二') + '项时互不阻塞且重启不串发', async () => {
+    const { make, r, tokens, finish, rows, sent } = await inlineJobs(false);
+    const index = first ? 0 : 1;
+    assert.deepEqual(outputs(rows, tokens).waiting, new Set(tokens));
+    assert.equal(outputs(rows, tokens).result[0].token, tokens[1]);
+    finish(first);
+    finish(!first, 'running');
+    await r.poll();
+    const next = make();
+    await next.restore();
+    const send = (token) => next.accept({ token, kind: 'text', text: '仍在执行' });
+    assert.equal(await send(tokens[index]), null);
+    assert.equal((await send(tokens[1 - index])).status, 'queued');
+    rows.at(-2).state = 'completed';
+    await next.poll();
+    assert.deepEqual(sent, ['开始处理', first ? 'first' : 'second', '仍在执行', first ? 'second' : 'first']);
+    assert.deepEqual(next.status(), []);
+  });
+
+test('没有父轮次或独立开场的游离输入不按序号清理', async () => {
+  const { start, calls, rows } = rig(),
+    r = start();
+  await r.receive(body);
+  await r.receive({ ...body, msgid: '2' });
+  rows.push(
+    { role: 'user', id: 'x', text: calls[0][1], ordinal: 1 },
+    { role: 'user', id: 'y', text: calls[1][1], ordinal: 2 },
+    { kind: 'turn', id: 'root', opener: 'y', state: 'completed', ordinal: 3 },
+    { kind: 'message', role: 'assistant', parent: 'root', text: '完成', ordinal: 4 },
+  );
+  await r.poll();
+  assert.equal((await r.accept({ token: calls[0][1].slice(7, 43), kind: 'text', text: '继续' })).status, 'queued');
 });
