@@ -122,7 +122,7 @@ test('真实 stdio 握手和本机套接字，四种工具、过期令牌、路�
   await mkdir(out, { recursive: true });
   await writeFile(join(out, 'report.pdf'), 'test');
   await writeFile(join(out, 'ok.png'), Buffer.from('89504e470d0a1a0a', 'hex'));
-  const close = await listen(bot, r.accept);
+  const close = await listen(bot, r.submit);
   const c = new Client({ name: 'integration', version: '1.0.0' });
   t.after(async () => {
     await c.close();
@@ -139,7 +139,16 @@ test('真实 stdio 握手和本机套接字，四种工具、过期令牌、路�
   await c.connect(new StdioClientTransport({ command: process.execPath, cwd: destination, args: [script, bot] }));
   assert.equal(c.getServerVersion().version, manifest.version);
   const { tools } = await c.listTools();
-  assert.equal(tools.length, 4);
+  assert.equal(tools.length, 7);
+  assert.equal(tools.filter((t) => t.name.startsWith('wecom_send_')).length, 4);
+  for (const kind of ['text', 'image', 'file']) {
+    const args = kind === 'text' ? { text: '主动通知' } : { name: 'report.' + (kind === 'image' ? 'png' : 'pdf') };
+    const notify = (extra) => c.callTool({ name: 'wecom_notify_' + kind, arguments: { ...args, ...extra } });
+    assert.ok((await notify({ token })).isError);
+    assert.ok((await notify({ chatid: 'other' })).isError);
+    if (kind !== 'text') assert.ok((await notify({ name: '../test' })).isError);
+    assert.equal((await notify({})).structuredContent?.status, 'pending');
+  }
   for (const tool of tools) assert.ok(tool.outputSchema.properties.status);
   const call = (kind, args) => c.callTool({ name: 'wecom_send_' + kind, arguments: { token, ...args } });
   assert.ok((await call('file', { name: '../test' })).isError);

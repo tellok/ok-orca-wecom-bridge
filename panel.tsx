@@ -1,4 +1,4 @@
-import { type JsonValue, atom, read, set, Stack, Text, Select, Button, Input, Image, plugin } from 'orca';
+import { type JsonValue, atom, Checkbox, read, set, Stack, Text, Select, Button, Input, Image, plugin } from 'orca';
 const cacheLimit = atom(''),
   usage = atom('刷新状态可查看缓存用量');
 const name = atom(''),
@@ -7,6 +7,15 @@ const name = atom(''),
   image = atom(''),
   message = atom('请先刷新，选择要接入的 Orca Bot。'),
   busy = atom(false);
+const labels = {
+  enabled: '自动回传定时任务',
+  start: '任务开始时通知',
+  progress: '回传公开执行进度',
+  final: '回传最终处理结果',
+  unchanged: '无变化时简短通知',
+};
+const flags = atom<Record<string, boolean>>({}),
+  loaded = atom('');
 const alias = atom(''),
   group = atom(''),
   groups = atom<{ value: string; label: string }[]>([]);
@@ -22,22 +31,35 @@ function isOption(item: JsonValue): item is { value: string; label: string } {
     typeof item.label === 'string'
   );
 }
-async function request(action: string, delivered = false) {
+async function request(action: string, delivered = false, saveFlags = false) {
   if (read(busy)) return;
   set(busy, true);
   try {
     const arg: JsonValue =
-      action === 'cache'
-        ? Number(read(cacheLimit))
-        : action === 'resolve'
-          ? { key: read(selected), delivered }
-          : action === 'rename'
-            ? { group: read(group), alias: read(alias) }
-            : action === 'bind'
-              ? { name: read(name), botId: read(botId), secret: read(secret) }
-              : read(name);
+      action === 'notifications'
+        ? saveFlags
+          ? { group: read(group), flags: read(flags) }
+          : { group: read(group) }
+        : action === 'cache'
+          ? Number(read(cacheLimit))
+          : action === 'resolve'
+            ? { key: read(selected), delivered }
+            : action === 'rename'
+              ? { group: read(group), alias: read(alias) }
+              : action === 'bind'
+                ? { name: read(name), botId: read(botId), secret: read(secret) }
+                : read(name);
     const response = await plugin.request(action, arg);
     if (!response || typeof response !== 'object') throw Error();
+    if ('flags' in response && 'group' in response && response.group === read(group)) {
+      const values = response.flags;
+      if (values && typeof values === 'object' && !Array.isArray(values)) {
+        const current: Record<string, boolean> = {};
+        for (const k of Object.keys(labels)) current[k] = values[k] === true;
+        set(flags, current);
+        set(loaded, read(group));
+      }
+    }
     if ('usage' in response && typeof response.usage === 'string') set(usage, response.usage);
     if ('limit' in response && typeof response.limit === 'number') set(cacheLimit, String(response.limit));
     if ('pending' in response && Array.isArray(response.pending)) {
@@ -85,11 +107,38 @@ export default function Panel() {
       </Button>
       {read(groups).length ? (
         <Stack>
-          <Select label="已收到消息的群" options={read(groups)} value={read(group)} onChange={(v) => set(group, v)} />
+          <Select
+            label="已收到消息的群"
+            options={read(groups)}
+            value={read(group)}
+            disabled={read(busy)}
+            onChange={(v) => {
+              set(group, v);
+              set(loaded, '');
+              if (v) request('notifications');
+            }}
+          />
           <Input label="群名" value={read(alias)} onChange={(v) => set(alias, v)} />
           <Button disabled={!read(group) || !read(alias)} onPress={() => request('rename')}>
             设置群名
           </Button>
+          {read(group) && read(loaded) === read(group) ? (
+            <Stack>
+              <Text>仅回传开启后开始的定时任务。请确保主代理的公开输出适合群内阅读。手动对话不自动转发。</Text>
+              {Object.entries(labels).map(([k, label]) => (
+                <Checkbox
+                  key={k}
+                  label={label}
+                  checked={read(flags)[k]}
+                  disabled={read(busy) || (k !== 'enabled' && !read(flags).enabled)}
+                  onChange={(v) => set(flags, { ...read(flags), [k]: v })}
+                />
+              ))}
+              <Button disabled={read(busy)} onPress={() => request('notifications', false, true)}>
+                保存该群通知设置
+              </Button>
+            </Stack>
+          ) : null}
         </Stack>
       ) : null}
       <Button onPress={() => request('mcp')}>为当前 Bot 配置或更新 MCP 工具</Button>

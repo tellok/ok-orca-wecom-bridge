@@ -163,8 +163,8 @@ function workerNotices(row, pending) {
   return matches;
 }
 
-export function outputs(rows, tokens) {
-  const prompts = new Map(),
+export function outputs(rows, tokens, scheduledOpeners = []) {
+  const prompts = new Map(scheduledOpeners),
     turns = new Map(),
     pending = new Map(),
     replies = new Map(),
@@ -185,6 +185,8 @@ export function outputs(rows, tokens) {
         if (tasks.length) replies.set(row.id, tasks);
       } else {
         const token = tokens.find((t) => row.text.startsWith('[wecom:' + t + ']'));
+        if (!token && row.parent && turns.has(row.parent) && !openers.has(row.id))
+          turns.get(row.parent).privateInput = true;
         if (token) {
           prompts.set(row.id, token);
           // Older records may omit the parent. Require an adjacent reply
@@ -227,7 +229,7 @@ export function outputs(rows, tokens) {
     if (row.role === 'assistant') authors.set(row, segments.get(row.parent)?.token);
     if (row.kind === 'tool-call' && row.followUp) {
       const owner = turns.get(row.parent);
-      if (!owner) continue;
+      if (!owner || owner.privateInput) continue;
       const segment = segments.get(owner.id);
       const { dispatch, worker } = row.followUp;
       owner.spawned.add(dispatch);
@@ -239,7 +241,7 @@ export function outputs(rows, tokens) {
     if (row.kind === 'agent-start') {
       // Thread-scoped starts lack a parent. Require both ordering and a time match.
       const owner = row.parent ? turns.get(row.parent) : current;
-      if (!owner || !row.dispatch || !row.worker?.address || !row.worker.orcaSessionId) continue;
+      if (!owner || owner.privateInput || !row.dispatch || !row.worker?.address || !row.worker.orcaSessionId) continue;
       if (
         !row.parent &&
         !(
@@ -262,7 +264,7 @@ export function outputs(rows, tokens) {
   }
   for (const row of rows) {
     const turn = turns.get(row.parent);
-    if (!turn || row.role !== 'assistant' || row.kind !== 'message' || !row.text.trim()) continue;
+    if (!turn || turn.privateInput || row.role !== 'assistant' || row.kind !== 'message' || !row.text.trim()) continue;
     if (row.text.trim() === 'Viewed image') continue;
     // A later item seals earlier prose. Never publish an in-progress tail.
     if (turn.state === 'completed' || tails.get(turn.id) > row.ordinal)

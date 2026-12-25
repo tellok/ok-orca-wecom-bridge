@@ -8993,7 +8993,7 @@ var require_mime_db = __commonJS({
 var require_mime_types = __commonJS({
   "node_modules/.pnpm/mime-types@2.1.35/node_modules/mime-types/index.js"(exports) {
     "use strict";
-    var db = require_mime_db();
+    var db2 = require_mime_db();
     var extname = __require("path").extname;
     var EXTRACT_TYPE_REGEXP = /^\s*([^;\s]*)(?:;|\s|$)/;
     var TEXT_TYPE_REGEXP = /^text\//i;
@@ -9010,7 +9010,7 @@ var require_mime_types = __commonJS({
         return false;
       }
       var match = EXTRACT_TYPE_REGEXP.exec(type);
-      var mime = match && db[match[1].toLowerCase()];
+      var mime = match && db2[match[1].toLowerCase()];
       if (mime && mime.charset) {
         return mime.charset;
       }
@@ -9056,8 +9056,8 @@ var require_mime_types = __commonJS({
     }
     function populateMaps(extensions, types) {
       var preference = ["nginx", "apache", void 0, "iana"];
-      Object.keys(db).forEach(function forEachMimeType(type) {
-        var mime = db[type];
+      Object.keys(db2).forEach(function forEachMimeType(type) {
+        var mime = db2[type];
         var exts = mime.extensions;
         if (!exts || !exts.length) {
           return;
@@ -9066,7 +9066,7 @@ var require_mime_types = __commonJS({
         for (var i = 0; i < exts.length; i++) {
           var extension2 = exts[i];
           if (types[extension2]) {
-            var from = preference.indexOf(db[types[extension2]].source);
+            var from = preference.indexOf(db2[types[extension2]].source);
             var to = preference.indexOf(mime.source);
             if (types[extension2] !== "application/octet-stream" && (from > to || from === to && types[extension2].substr(0, 12) === "application/")) {
               continue;
@@ -10413,7 +10413,7 @@ var require_form_data = __commonJS({
     FormData2.prototype.submit = function(params, cb) {
       var request;
       var options;
-      var defaults = { method: "post" };
+      var defaults2 = { method: "post" };
       if (typeof params === "string") {
         params = parseUrl(params);
         options = populate({
@@ -10421,9 +10421,9 @@ var require_form_data = __commonJS({
           path: params.pathname,
           host: params.hostname,
           protocol: params.protocol
-        }, defaults);
+        }, defaults2);
       } else {
-        options = populate(params, defaults);
+        options = populate(params, defaults2);
         if (!options.port) {
           options.port = options.protocol === "https:" ? 443 : 80;
         }
@@ -11125,7 +11125,7 @@ var require_promisify = __commonJS({
   "node_modules/.pnpm/agent-base@6.0.2/node_modules/agent-base/dist/src/promisify.js"(exports) {
     "use strict";
     Object.defineProperty(exports, "__esModule", { value: true });
-    function promisify4(fn) {
+    function promisify5(fn) {
       return function(req, opts) {
         return new Promise((resolve, reject) => {
           fn.call(this, req, opts, (err, rtn) => {
@@ -11138,7 +11138,7 @@ var require_promisify = __commonJS({
         });
       };
     }
-    exports.default = promisify4;
+    exports.default = promisify5;
   }
 });
 
@@ -14076,7 +14076,7 @@ var require_axios = __commonJS({
       }
       return (encoder || JSON.stringify)(rawValue);
     }
-    var defaults = {
+    var defaults2 = {
       transitional: transitionalDefaults,
       adapter: ["xhr", "http", "fetch"],
       transformRequest: [function transformRequest(data, headers) {
@@ -14121,7 +14121,7 @@ var require_axios = __commonJS({
         return data;
       }],
       transformResponse: [function transformResponse(data) {
-        const transitional = own(this, "transitional") || defaults.transitional;
+        const transitional = own(this, "transitional") || defaults2.transitional;
         const forcedJSONParsing = transitional && transitional.forcedJSONParsing;
         const responseType = own(this, "responseType");
         const JSONRequested = responseType === "json";
@@ -14168,10 +14168,10 @@ var require_axios = __commonJS({
       }
     };
     utils$1.forEach(methodList, (method) => {
-      defaults.headers[method] = {};
+      defaults2.headers[method] = {};
     });
     function transformData(fns, response) {
-      const config = this || defaults;
+      const config = this || defaults2;
       const context = response || config;
       const headers = AxiosHeaders.from(context.headers);
       let data = context.data;
@@ -17744,7 +17744,7 @@ var require_axios = __commonJS({
         const data = config.data;
         config.headers.setContentType(utils$1.isBlob(data) || utils$1.isFile(data) ? data.type || "application/octet-stream" : "application/x-www-form-urlencoded", false);
       }
-      const adapter = adapters.getAdapter(config.adapter || defaults.adapter, config);
+      const adapter = adapters.getAdapter(config.adapter || defaults2.adapter, config);
       assertValidRequestUrl(config, () => adapter);
       const now = resolveClock();
       const start = now();
@@ -18018,7 +18018,7 @@ var require_axios = __commonJS({
       }
       getUri(config) {
         config = mergeConfig(this.defaults, config);
-        assertValidRequestUrl(config, () => adapters.getAdapter(config.adapter || defaults.adapter, config));
+        assertValidRequestUrl(config, () => adapters.getAdapter(config.adapter || defaults2.adapter, config));
         const fullPath = buildFullPath(config.baseURL, config.url, config.allowAbsoluteUrls, config);
         return buildURL(fullPath, config.params, config.paramsSerializer);
       }
@@ -18252,7 +18252,7 @@ var require_axios = __commonJS({
       };
       return instance;
     }
-    var axios = createInstance(defaults);
+    var axios = createInstance(defaults2);
     axios.Axios = Axios;
     axios.CanceledError = CanceledError;
     axios.CancelToken = CancelToken;
@@ -28749,6 +28749,21 @@ async function upload(ws, target, token, name, kind = "image", digest2) {
   await ws.sendMediaMessage(target, kind, media.media_id);
 }
 var checksum = (buf) => createHash2("sha256").update(buf).digest("hex");
+async function stageNotification(session, token, name, kind) {
+  if (![session, token].every((id) => /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)))
+    throw Error("\u65E0\u6548\u4F1A\u8BDD");
+  const buf = await attachment("notify/" + session, name, kind);
+  const dest = folder(token);
+  await mkdir3(dest, { recursive: true, mode: 448 });
+  if (await realpath2(dest) !== dest) throw Error("\u5F02\u5E38\u8DEF\u5F84");
+  const digest2 = checksum(buf);
+  try {
+    await writeFile4(join4(dest, name), buf, { flag: "wx", mode: 384 });
+  } catch (e) {
+    if (e.code !== "EEXIST" || checksum(await attachment(token, name, kind)) !== digest2) throw e;
+  }
+  return digest2;
+}
 
 // src/worker.mjs
 var import_aibot_node_sdk3 = __toESM(require_index_cjs(), 1);
@@ -28887,8 +28902,8 @@ function workerNotices(row, pending) {
   }
   return matches;
 }
-function outputs(rows, tokens) {
-  const prompts = /* @__PURE__ */ new Map(), turns = /* @__PURE__ */ new Map(), pending = /* @__PURE__ */ new Map(), replies = /* @__PURE__ */ new Map(), result = [], tails = /* @__PURE__ */ new Map();
+function outputs(rows, tokens, scheduledOpeners = []) {
+  const prompts = new Map(scheduledOpeners), turns = /* @__PURE__ */ new Map(), pending = /* @__PURE__ */ new Map(), replies = /* @__PURE__ */ new Map(), result = [], tails = /* @__PURE__ */ new Map();
   const segments = /* @__PURE__ */ new Map(), authors = /* @__PURE__ */ new Map(), inline = /* @__PURE__ */ new Set();
   const openers = new Set(rows.filter((r) => r.kind === "turn").map((r) => r.opener));
   let current;
@@ -28900,6 +28915,8 @@ function outputs(rows, tokens) {
         if (tasks.length) replies.set(row.id, tasks);
       } else {
         const token = tokens.find((t) => row.text.startsWith("[wecom:" + t + "]"));
+        if (!token && row.parent && turns.has(row.parent) && !openers.has(row.id))
+          turns.get(row.parent).privateInput = true;
         if (token) {
           prompts.set(row.id, token);
           const next = rows[index + 1];
@@ -28939,7 +28956,7 @@ function outputs(rows, tokens) {
     if (row.role === "assistant") authors.set(row, segments.get(row.parent)?.token);
     if (row.kind === "tool-call" && row.followUp) {
       const owner = turns.get(row.parent);
-      if (!owner) continue;
+      if (!owner || owner.privateInput) continue;
       const segment = segments.get(owner.id);
       const { dispatch, worker } = row.followUp;
       owner.spawned.add(dispatch);
@@ -28950,7 +28967,7 @@ function outputs(rows, tokens) {
     }
     if (row.kind === "agent-start") {
       const owner = row.parent ? turns.get(row.parent) : current;
-      if (!owner || !row.dispatch || !row.worker?.address || !row.worker.orcaSessionId) continue;
+      if (!owner || owner.privateInput || !row.dispatch || !row.worker?.address || !row.worker.orcaSessionId) continue;
       if (!row.parent && !(Number.isFinite(row.observed) && Number.isFinite(owner.started) && row.observed >= owner.started && (owner.ended == null ? owner.state === "running" : row.observed <= owner.ended)))
         continue;
       owner.spawned.add(row.dispatch);
@@ -28965,7 +28982,7 @@ function outputs(rows, tokens) {
   }
   for (const row of rows) {
     const turn = turns.get(row.parent);
-    if (!turn || row.role !== "assistant" || row.kind !== "message" || !row.text.trim()) continue;
+    if (!turn || turn.privateInput || row.role !== "assistant" || row.kind !== "message" || !row.text.trim()) continue;
     if (row.text.trim() === "Viewed image") continue;
     if (turn.state === "completed" || tails.get(turn.id) > row.ordinal)
       result.push({ ...row, token: authors.get(row) ?? turn.token });
@@ -29211,8 +29228,8 @@ import { join as join6 } from "node:path";
 var run3 = promisify3(execFile3);
 async function journal(id, after = 0) {
   if (!/^[a-f0-9-]{36}$/i.test(id) || !Number.isSafeInteger(after)) throw Error("\u65E0\u6548\u4F1A\u8BDD");
-  const db = join6(homedir4(), "Library/Application Support/orca/agent-session-domain.db");
-  const { stdout: schema } = await run3("/usr/bin/sqlite3", ["-readonly", db, "PRAGMA table_info(journal_items)"]);
+  const db2 = join6(homedir4(), "Library/Application Support/orca/agent-session-domain.db");
+  const { stdout: schema } = await run3("/usr/bin/sqlite3", ["-readonly", db2, "PRAGMA table_info(journal_items)"]);
   const columns = new Set(schema.split("\n").map((line) => line.split("|")[1]));
   if (!"session_id ordinal item_id kind message_role turn_item_id opener_item_id lifecycle_state payload_json root hidden subagent_row".split(" ").every((c) => columns.has(c)))
     throw Error("\u4E0D\u517C\u5BB9\u7684 Orca \u4F1A\u8BDD\u7ED3\u6784");
@@ -29234,7 +29251,7 @@ async function journal(id, after = 0) {
     FROM journal_items WHERE session_id='${id}' AND ordinal>=${after} AND root=1 AND hidden=0 AND subagent_row=0
     AND (kind IN ('turn','tool-call','tool','agent-start') OR (kind='message' AND message_role IN ('assistant','user')))
     ORDER BY ordinal`;
-  const { stdout } = await run3("/usr/bin/sqlite3", ["-readonly", "-json", "-cmd", ".timeout 2000", db, sql], {
+  const { stdout } = await run3("/usr/bin/sqlite3", ["-readonly", "-json", "-cmd", ".timeout 2000", db2, sql], {
     maxBuffer: 32e6,
     timeout: 8e3
   });
@@ -29249,7 +29266,7 @@ async function journal(id, after = 0) {
   await correlateMail(rows, id, dispatchDb);
   return rows;
 }
-async function correlateSends(rows, session, db) {
+async function correlateSends(rows, session, db2) {
   if (!/^[a-f0-9-]{36}$/i.test(session)) throw Error("\u65E0\u6548\u4F1A\u8BDD");
   const candidates = [];
   for (const row of rows) {
@@ -29275,7 +29292,7 @@ async function correlateSends(rows, session, db) {
     FROM dispatch_contexts d LEFT JOIN messages m ON m.to_handle='dispatch:'||d.id
     AND m.from_handle='orca_session_id:${session}' AND m.id IN (${messages.join(",") || "NULL"})
     WHERE d.creator_orca_session_id='${session}' AND d.id IN (${[...ids].join(",")})`;
-  const { stdout } = await run3("/usr/bin/sqlite3", ["-readonly", "-json", "-cmd", ".timeout 2000", db, sql], {
+  const { stdout } = await run3("/usr/bin/sqlite3", ["-readonly", "-json", "-cmd", ".timeout 2000", db2, sql], {
     timeout: 8e3,
     maxBuffer: 8e6
   });
@@ -29291,7 +29308,7 @@ async function correlateSends(rows, session, db) {
     row.followUp = { dispatch, worker: { address: record.address, orcaSessionId: record.child } };
   }
 }
-async function correlateMail(rows, session, db) {
+async function correlateMail(rows, session, db2) {
   if (!/^[a-f0-9-]{36}$/i.test(session)) throw Error("\u65E0\u6548\u4F1A\u8BDD");
   const notices = rows.filter(
     (r) => r.role === "user" && r.origin?.kind === "agent" && r.origin.orchestration?.message === "mail-notice" && Array.isArray(r.origin.orchestration.messages)
@@ -29310,7 +29327,7 @@ async function correlateMail(rows, session, db) {
       JOIN dispatch_contexts d ON d.id=p.dispatch_id AND d.run_id=m.run_id
       WHERE m.id IN (${keys}) AND d.creator_orca_session_id='${session}'
       AND (m.from_handle=d.assignee_handle OR m.from_handle='dispatch:'||d.id) AND m.to_handle='run:'||d.run_id`;
-    const { stdout } = await run3("/usr/bin/sqlite3", ["-readonly", "-json", "-cmd", ".timeout 2000", db, sql], {
+    const { stdout } = await run3("/usr/bin/sqlite3", ["-readonly", "-json", "-cmd", ".timeout 2000", db2, sql], {
       timeout: 8e3,
       maxBuffer: 2e6
     });
@@ -29326,7 +29343,7 @@ async function correlateMail(rows, session, db) {
     });
   }
 }
-async function deletedChat(id, db = join6(homedir4(), "Library/Application Support/orca/agent-session-domain.db")) {
+async function deletedChat(id, db2 = join6(homedir4(), "Library/Application Support/orca/agent-session-domain.db")) {
   if (typeof id !== "string" || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id)) throw Error("\u65E0\u6548\u4F1A\u8BDD");
   const sql = `SELECT EXISTS (
     SELECT 1 FROM agent_session_store_meta
@@ -29335,7 +29352,7 @@ async function deletedChat(id, db = join6(homedir4(), "Library/Application Suppo
       AND EXISTS (SELECT 1 FROM json_each(agent_session_store_meta.value,'$.sessionIds') WHERE value='${id}')
       AND NOT EXISTS (SELECT 1 FROM agent_session_records WHERE session_id='${id}')
   )`;
-  const { stdout } = await run3("/usr/bin/sqlite3", ["-readonly", "-cmd", ".timeout 2000", db, sql], { timeout: 4e3 });
+  const { stdout } = await run3("/usr/bin/sqlite3", ["-readonly", "-cmd", ".timeout 2000", db2, sql], { timeout: 4e3 });
   return stdout.trim() === "1";
 }
 
@@ -29386,6 +29403,147 @@ async function deliveryHistory(id, after, jobs, call = cli, fallback = journal, 
 
 // src/delivery.mjs
 import { randomUUID as randomUUID2 } from "node:crypto";
+
+// src/notifications.mjs
+import { execFile as execFile4 } from "node:child_process";
+import { promisify as promisify4 } from "node:util";
+import { homedir as homedir5 } from "node:os";
+import { join as join7 } from "node:path";
+var run4 = promisify4(execFile4);
+var db = join7(homedir5(), "Library/Application Support/orca/agent-session-domain.db");
+var uuid2 = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+var defaults = { enabled: false, start: true, progress: true, final: true, unchanged: true };
+function preferences(input2) {
+  const result = {};
+  for (const key2 of Object.keys(defaults)) {
+    if (typeof input2?.[key2] !== "boolean") throw Error("\u65E0\u6548\u901A\u77E5\u8BBE\u7F6E");
+    result[key2] = input2[key2];
+  }
+  return result;
+}
+async function query(path, sql) {
+  const { stdout } = await run4("/usr/bin/sqlite3", ["-readonly", "-json", "-cmd", ".timeout 2000", path, sql], {
+    timeout: 5e3,
+    maxBuffer: 4e6
+  });
+  return JSON.parse(stdout || "[]");
+}
+var visible = "root=1 AND hidden=0 AND subagent_row=0";
+async function scheduled(id, state, path = db) {
+  if (!uuid2.test(id) || !Number.isSafeInteger(state.cursor) || !Number.isSafeInteger(state.since))
+    throw Error("\u65E0\u6548\u4F1A\u8BDD");
+  return query(
+    path,
+    `SELECT ordinal,item_id AS opener,json_extract(payload_json,'$.body.automationRun.runId') AS run,
+ json_extract(payload_json,'$.body.automationRun.automation.id') AS automation,
+ json_extract(payload_json,'$.body.automationRun.automation.name') AS name
+ FROM journal_items WHERE session_id='${id}' AND ordinal>${state.cursor} AND ${visible}
+ AND kind='message' AND message_role='user' AND json_type(payload_json,'$.observedAt')='integer' AND json_extract(payload_json,'$.observedAt')>=${state.since}
+ AND json_extract(payload_json,'$.body.origin')='automation-run'
+ AND json_extract(payload_json,'$.body.automationRun.trigger')='scheduled'
+ ORDER BY ordinal LIMIT 50`
+  );
+}
+function fingerprint(kind, input2) {
+  if (!["text", "file", "image"].includes(kind)) throw Error("\u65E0\u6548\u7C7B\u578B");
+  const field = kind === "text" ? "text" : "name";
+  const value = input2?.[field];
+  if (typeof value !== "string" || !value.trim() || value.length > (field === "text" ? 12e3 : 180) || field === "name" && !/^[^./\\\x00-\x1f][^/\\\x00-\x1f]*$/.test(value))
+    throw Error("\u65E0\u6548\u901A\u77E5");
+  return hash(kind, field === "text" ? value.trim() : value);
+}
+async function proof(p, ids, path = db) {
+  if (!uuid2.test(p.id) || !Number.isSafeInteger(p.time) || !ids.length || !ids.every((id) => uuid2.test(id))) return;
+  const rows = await query(
+    path,
+    `SELECT session_id AS session,turn_item_id AS parent,
+ json_extract(payload_json,'$.body.mcpIdentity.tool') AS tool,
+ json_extract(payload_json,'$.body.input') AS args,
+ json_extract(payload_json,'$.body.output.head') AS receipt
+ FROM journal_items WHERE session_id IN (${ids.map((id) => "'" + id + "'").join(",")}) AND ${visible}
+ AND kind='tool-call' AND lifecycle_state='completed' AND turn_item_id IS NOT NULL
+ AND json_extract(payload_json,'$.body.mcpIdentity.server')='wecom-bridge'
+ AND json_extract(payload_json,'$.observedAt') BETWEEN ${p.time - 12e4} AND ${p.time + 12e4}
+ AND instr(json_extract(payload_json,'$.body.output.head'),'${p.id}')>0 LIMIT 2`
+  );
+  if (rows.length !== 1) return;
+  const row = rows[0], receipt = JSON.parse(row.receipt), args = JSON.parse(row.args);
+  if (receipt.id !== p.id || receipt.status !== "pending" || row.tool !== "wecom_notify_" + p.kind || Object.keys(args).length !== 1 || fingerprint(p.kind, args) !== p.digest)
+    return;
+  return { session: row.session, parent: row.parent, ...args };
+}
+var notificationId = (id, parent, digest2) => hash("notify", id, parent, digest2);
+async function collect(room, discover = scheduled, read = journal) {
+  const state = room.automation;
+  const flags = state.flags;
+  const events = [];
+  for (const item of await discover(room.id, state)) {
+    state.cursor = Math.max(state.cursor, item.ordinal);
+    if (!uuid2.test(item.run) || !uuid2.test(item.automation) || !item.opener || state.runs.some((x) => x.run === item.run) || state.finished.includes(item.run))
+      continue;
+    const task = {
+      ...item,
+      name: String(item.name || "\u5B9A\u65F6\u4EFB\u52A1").replace(/[\r\n]/g, " ").slice(0, 70),
+      seen: []
+    };
+    state.runs.push(task);
+    if (flags.start) events.push({ id: hash(item.run, "start"), text: "\u23F1 " + task.name + " \u5DF2\u5F00\u59CB\u3002", phase: "start" });
+  }
+  if (!state.runs.length) return events;
+  const rows = await read(room.id, Math.min(...state.runs.map((x) => x.ordinal)));
+  const privateTurns = new Set(
+    rows.filter((x) => x.parent && x.role === "user" && x.origin?.kind !== "agent").map((x) => x.parent)
+  );
+  for (const task of [...state.runs]) {
+    const { turns, result, waiting } = outputs(rows, [], /* @__PURE__ */ new Map([[task.opener, task.run]]));
+    if (!turns.length) continue;
+    if (turns.some((t) => privateTurns.has(t.id))) {
+      task.blocked = true;
+    }
+    const complete = !waiting.size && turns.every((t) => ["completed", "failed", "cancelled", "interrupted"].includes(t.state));
+    const last = turns.at(-1);
+    const tail = rows.findLast((row) => row.parent === last.id);
+    const silent = (text) => /^(?:NO_REPLY|无变化[。！]?|本轮无变化[。！]?)$/i.test(text.trim());
+    if (!task.blocked) {
+      for (const row of result) {
+        if (!row.id || task.seen.includes(row.id)) continue;
+        task.seen.push(row.id);
+        if (silent(row.text)) continue;
+        const phase = complete && row.id === tail?.id ? "final" : "progress";
+        if (!flags[phase]) continue;
+        const text = row.text.trim();
+        if (/\[wecom:|\/Users\/|-----BEGIN .*PRIVATE KEY|\bBearer\s+\S+/i.test(text)) continue;
+        events.push({
+          id: notificationId(room.id, row.parent, hash("text", text)),
+          text,
+          phase
+        });
+      }
+      if (complete) {
+        const failed = turns.some((t) => t.state !== "completed" || t.workerFailed || t.outcome === "failure");
+        if (failed && flags.final)
+          events.push({
+            id: hash(task.run, "failure"),
+            text: task.name + " \u6267\u884C\u5F02\u5E38\uFF0C\u8BF7\u5728 Orca \u6838\u67E5\u3002",
+            phase: "failed"
+          });
+        else if (!failed && flags.unchanged && tail?.role === "assistant" && silent(tail.text))
+          events.push({
+            id: hash(task.run, "unchanged"),
+            text: task.name + " \u5DF2\u7ED3\u675F\uFF0C\u672C\u8F6E\u65E0\u66F4\u65B0\u3002",
+            phase: "unchanged"
+          });
+      }
+    }
+    if (complete || task.blocked) {
+      state.finished = [...state.finished.slice(-499), task.run];
+      state.runs.splice(state.runs.indexOf(task), 1);
+    }
+  }
+  return events;
+}
+
+// src/delivery.mjs
 function split(text) {
   const result = [];
   let bytes = 0, chunk = "";
@@ -29406,8 +29564,8 @@ function conclusions(rows, turns, done) {
   const required = /* @__PURE__ */ new Map(), finals = /* @__PURE__ */ new Set(), scopes = /* @__PURE__ */ new Map();
   const tails = /* @__PURE__ */ new Map();
   for (const row of rows) if (row.parent) tails.set(row.parent, row);
-  const success = (t) => t.owners.size === 1 && t.state === "completed" && t.outcome === "success" && !t.workerFailed;
-  const collect = (t) => {
+  const success = (t) => !t.privateInput && t.owners.size === 1 && t.state === "completed" && t.outcome === "success" && !t.workerFailed;
+  const collect2 = (t) => {
     const tail = tails.get(t.id);
     if (tail?.kind !== "message" || tail.role !== "assistant" || !tail.id) return;
     finals.add(tail.id);
@@ -29424,7 +29582,7 @@ function conclusions(rows, turns, done) {
     const dispatches = new Set(chain.flatMap((t) => [...t.spawned]));
     if (!dispatches.size) {
       if (complete && chain.length === 1) {
-        const id = collect(root2[0]);
+        const id = collect2(root2[0]);
         if (id) required.set(token, [id]);
       }
       continue;
@@ -29436,7 +29594,7 @@ function conclusions(rows, turns, done) {
       const terminal = related.filter((t) => !t.progress);
       if (terminal.length !== 1 || terminal[0] !== related.at(-1) || related.some((t) => !success(t) || t.dispatches.length !== 1))
         continue;
-      const id = collect(terminal[0]);
+      const id = collect2(terminal[0]);
       if (!id) continue;
       all.push(id);
       if (!nested) required.set(hash(token, [dispatch]), [id]);
@@ -29472,6 +29630,8 @@ function bridge({
   log = () => {
   },
   ensure = ensureRoom,
+  verify = proof,
+  collectRuns = collect,
   isDeleted = deletedChat,
   launch = launchRoom,
   send = sendNow,
@@ -29560,6 +29720,8 @@ function bridge({
     log("info", "session.deleted_confirmed", { ...trace, pending, outputs: outputs2 });
     if (pending || outputs2) await storage.set("retired-" + hash(key2, old.id), JSON.parse(JSON.stringify(old)));
     const next = { key: key2, target, title, alias, group: true, seen, jobs: [], sent: [], rebuilding: true };
+    if (old.automation)
+      next.automation = { flags: old.automation.flags, since: Date.now(), cursor: 0, runs: [], finished: [] };
     await save(next);
     active.delete(key2);
     const tokens = [...old.jobs, ...old.outbox || []].map((x) => x.token);
@@ -29870,6 +30032,7 @@ function bridge({
       }
       let scanError;
       for (const job of settled) {
+        if (turns.some((t) => t.privateInput && t.owners.has(job.token))) continue;
         let names;
         try {
           names = await files(job.token);
@@ -29897,7 +30060,7 @@ function bridge({
           }
         }
       }
-      if (!scanError && finished && !waiting.has(last.token) && (last.state !== "completed" || !r.sent.length && !batch.length))
+      if (!scanError && finished && !last.privateInput && !waiting.has(last.token) && (last.state !== "completed" || !r.sent.length && !batch.length))
         batch.push({
           id: "notice-" + last.token,
           text: "\u672C\u8F6E\u5DF2\u7ED3\u675F\uFF0C\u672A\u80FD\u6B63\u5E38\u5B8C\u6210\u56DE\u590D\uFF0C\u8BF7\u68C0\u67E5 Orca\u3002",
@@ -29983,6 +30146,131 @@ function bridge({
       pending.resolve();
     }
   }
+  const requests = "notify-" + hash(bot.id, account) + "-";
+  async function submit(input2) {
+    if (input2?.notify !== true) return accept(input2);
+    if (!alive() || Object.keys(input2).length !== 3) return null;
+    const { kind } = input2;
+    const digest2 = fingerprint(kind, input2);
+    const id = randomUUID2();
+    await storage.set(requests + id, { id, kind, digest: digest2, time: Date.now() });
+    log("info", "notify.pending", { token: id });
+    return { id, status: "pending" };
+  }
+  async function settings(key2, flags) {
+    if (!/^[a-f0-9]{64}$/.test(key2)) throw Error();
+    while (polling.has(key2)) await polling.get(key2);
+    return serial(key2, async () => {
+      const r = active.get(key2) || await storage.get(prefix + key2);
+      if (!r?.group || !r.id || !alive()) throw Error();
+      if (flags === void 0) return { flags: r.automation?.flags || defaults, group: key2 };
+      flags = preferences(flags);
+      const automation = flags.enabled && r.automation?.flags.enabled ? { ...r.automation, flags } : { flags, since: Date.now(), cursor: 0, runs: [], finished: [] };
+      await save({ ...r, automation });
+      r.automation = automation;
+      return { flags, group: key2, message: "\u5DF2\u4FDD\u5B58\u8BE5\u7FA4\u5B9A\u65F6\u901A\u77E5\u8BBE\u7F6E\u3002" };
+    });
+  }
+  async function publish(snapshot, events, auto = false) {
+    const { key: key2, id } = snapshot;
+    while (polling.has(key2)) await polling.get(key2);
+    return serial(key2, async () => {
+      const r = active.get(key2) || await storage.get(prefix + key2);
+      if (!alive() || !r?.group || r.id !== id || r.key !== key2 || r.target !== snapshot.target) throw Error();
+      const next = structuredClone(r);
+      if (auto) {
+        if (!r.automation?.flags.enabled || r.automation.since !== snapshot.automation.since || JSON.stringify(r.automation.flags) !== JSON.stringify(snapshot.automation.flags))
+          return;
+        next.automation = snapshot.automation;
+      }
+      next.notified ??= [];
+      next.outbox ??= [];
+      const added = [];
+      for (const e of events) {
+        if (next.notified.includes(e.id)) continue;
+        next.notified = [...next.notified.slice(-1999), e.id];
+        const time = Date.now();
+        if (e.text) split(e.text).forEach((text, i) => next.outbox.push({ id: hash(e.id, i), text, time }));
+        else {
+          cache?.pin(e.token);
+          try {
+            const digest2 = await stageNotification(id, e.token, e.name, e.kind);
+            next.outbox.push({ id: e.id, token: e.token, kind: e.kind, name: e.name, time, digest: digest2 });
+          } catch (err) {
+            await cache?.release([e.token]);
+            throw err;
+          }
+        }
+        added.push(e);
+      }
+      if (!added.length && (!auto || JSON.stringify(r.automation) === JSON.stringify(next.automation))) return;
+      try {
+        await save(next);
+      } catch (error) {
+        await cache?.release(added.filter((e) => !e.text).map((e) => e.token));
+        throw error;
+      }
+      Object.assign(r, next);
+      if (r.outbox.length) active.set(key2, r);
+      for (const e of added) log("info", "notify." + e.phase, { room: key2, token: e.token || e.id });
+    });
+  }
+  let scanning = false;
+  async function scan() {
+    if (scanning || !alive()) return;
+    scanning = true;
+    try {
+      const keys = [...await storage.keys()];
+      const rooms = [];
+      for (const key2 of keys.filter((k) => k.startsWith(prefix))) {
+        const room = await storage.get(key2);
+        if (room?.group && room.id && key2 === prefix + room.key && room.key === hash(bot.id, account, "group", room.target))
+          rooms.push(room);
+      }
+      const unique = rooms.filter((r) => rooms.filter((x) => x.id === r.id).length === 1);
+      for (const key2 of keys.filter((k) => k.startsWith(requests))) {
+        const p = await storage.get(key2);
+        if (!p) continue;
+        try {
+          if (Date.now() - p.time > 12e4) {
+            log("warn", "notify.expired", { token: p.id });
+          } else {
+            const match = await verify(
+              p,
+              unique.map((r) => r.id)
+            );
+            const room = unique.find((r) => r.id === match?.session);
+            if (!room) continue;
+            const event = {
+              id: notificationId(room.id, match.parent, p.digest),
+              phase: "explicit",
+              token: p.id,
+              kind: p.kind
+            };
+            if (p.kind === "text") event.text = match.text.trim();
+            else event.name = match.name;
+            await publish(room, [event]);
+          }
+          await storage.delete(key2);
+        } catch {
+          log("warn", "notify.check_failed", { token: p.id });
+        }
+      }
+      await Promise.all(
+        unique.filter((r) => r.automation?.flags.enabled).map(async (room) => {
+          try {
+            const before = JSON.stringify(room.automation);
+            const events = await collectRuns(room);
+            if (events.length || before !== JSON.stringify(room.automation)) await publish(room, events, true);
+          } catch {
+            log("warn", "notify.schedule_failed", { room: room.key });
+          }
+        })
+      );
+    } finally {
+      scanning = false;
+    }
+  }
   async function groups() {
     const list = [];
     for (const key2 of await storage.keys())
@@ -30004,6 +30292,9 @@ function bridge({
     });
   }
   return {
+    submit,
+    settings,
+    scan,
     accept,
     unknown: () => [...active.values()].flatMap(
       (r) => (r.outbox || []).filter((item) => item.unknown).map((item) => {
@@ -30067,8 +30358,8 @@ var stop = noop;
 function deactivate() {
   stop();
 }
-async function api(query) {
-  const res = await fetch("https://work.weixin.qq.com/ai/qc/" + query, { signal: AbortSignal.timeout(9e3) });
+async function api(query2) {
+  const res = await fetch("https://work.weixin.qq.com/ai/qc/" + query2, { signal: AbortSignal.timeout(9e3) });
   if (!res.ok) throw Error("\u4F01\u5FAE\u8BF7\u6C42\u5931\u8D25");
   return (await res.json()).data;
 }
@@ -30140,7 +30431,7 @@ async function activate(orca) {
     current.router = router;
     await router.restore();
     try {
-      current.close = await listen(bot.id, router.accept);
+      current.close = await listen(bot.id, router.submit);
       if (!alive()) {
         current.close();
         return;
@@ -30161,8 +30452,11 @@ async function activate(orca) {
     if (!alive()) return;
     let count = 0;
     current.timer = setInterval(() => {
-      if (!current.conflict && ws.isConnected)
-        (++count % 6 === 0 ? router.poll() : router.flush()).catch(() => log("warn", "poll.failed"));
+      if (current.conflict || !ws.isConnected) return;
+      if (++count % 6 === 0) {
+        router.scan().catch(() => log("warn", "notify.scan_failed"));
+        router.poll().catch(() => log("warn", "poll.failed"));
+      } else router.flush().catch(() => log("warn", "poll.failed"));
     }, 1e3);
     ws.connect();
   }
@@ -30183,6 +30477,7 @@ async function activate(orca) {
     if (!old) await cli("bot", "tools", "add", command, "--bot", id, "--name", "wecom-bridge");
     return { message: "\u5DF2\u914D\u7F6E\u672C\u673A MCP \u5DE5\u5177\uFF0C\u8BF7\u5237\u65B0 Bot \u5DE5\u5177\u5217\u8868\u3002" };
   });
+  handle("notifications", async ({ group, flags }) => connection.router.settings(group, flags));
   handle("rename", async ({ group, alias }) => {
     if (!connection) throw Error();
     await connection.router.rename(group, alias);
