@@ -1,5 +1,11 @@
 # ok-orca-wecom-bridge
 
+## 0.6.4
+
+### Patch Changes
+
+- 8440b0f: 修复子代理中途汇报、提问后主代理的进度和阶段性结论未回传企业微信的问题。
+
 ## 0.6.3
 
 ### Patch Changes

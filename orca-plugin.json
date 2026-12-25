@@ -4,7 +4,7 @@
   "id": "wecom-bridge",
   "name": "Orca WeCom Bridge",
   "license": "MIT",
-  "version": "0.6.3",
+  "version": "0.6.4",
   "description": "企业微信与 Orca Bot 的独立会话、即时插入、图片收发、视频接收与引用解析",
   "engines": {
     "orca": ">=1.4.316"
