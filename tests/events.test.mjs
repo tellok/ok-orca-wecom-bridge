@@ -54,12 +54,24 @@ function harness() {
     fail: (x) => (fail = x),
     reads: () => reads,
     token: () => token,
-    finish: () => {
+    finish: (tool = true) => {
       rows = [
         { ...user, id: 'orca:u', text: 'input', ordinal: 1 },
         { kind: 'turn', opener: 'orca:u', id: 't', ordinal: 2, state: 'completed' },
         { ...msg, parent: 't', id: 'a', ordinal: 3 },
+        {
+          kind: 'tool-call',
+          tool: 'wecom_send_text',
+          parent: 't',
+          ordinal: 4,
+          callId: 'call',
+          state: 'completed',
+          observed: Date.now(),
+          args: JSON.stringify({ text: '完成' }),
+          receipt: JSON.stringify({ status: 'pending', acceptedAt: Date.now() }),
+        },
       ];
+      if (!tool) rows.pop();
     },
   };
 }
@@ -109,7 +121,8 @@ test('真实 stdio 握手和本机套接字，四种工具、拒绝令牌、群�
   assert.equal(c.getServerVersion().version, manifest.version);
   const { tools } = await c.listTools();
   assert.equal(tools.length, 4);
-  for (const tool of tools) assert.match(tool.description, /独立续轮.*wecom_send_progress.*最终说明必须用 wecom_send_text/);
+  for (const tool of tools)
+    assert.match(tool.description, /独立续轮.*wecom_send_progress.*最终说明必须用 wecom_send_text/);
   assert.equal(tools.filter((t) => t.name.startsWith('wecom_send_')).length, 4);
   for (const kind of ['text', 'image', 'file']) {
     const args = kind === 'text' ? { text: '主动通知' } : { name: 'report.' + (kind === 'image' ? 'png' : 'pdf') };
@@ -135,7 +148,7 @@ test('真实 stdio 握手和本机套接字，四种工具、拒绝令牌、群�
   }
   assert.deepEqual(h.sent, []);
 });
-test('只过滤独立的 Viewed image 占位文字', () => {
+test('占位文字与其他普通文字均不转发', () => {
   const rows = [
     { ...user, id: 'orca:u', ordinal: 1 },
     { kind: 'turn', opener: 'orca:u', id: 't', ordinal: 2, state: 'completed' },
@@ -149,7 +162,7 @@ test('只过滤独立的 Viewed image 占位文字', () => {
   ];
   assert.deepEqual(
     messages({ inputs: ['orca:u'] }, rows).map((x) => x.text),
-    ['说明 Viewed image', '结论'],
+    [],
   );
 });
 
@@ -158,10 +171,10 @@ test('拒绝缺失、跨会话和空操作回执，不按正文猜测来源', as
     const h = harness(),
       r = h.start({ send: async () => ack });
     await assert.rejects(r.receive(b));
-    h.finish();
+    h.finish(false);
     await r.poll();
-    assert.equal(h.sent.length, 1);
-    assert.doesNotMatch(h.sent[0][1], /完成/);
+    assert.deepEqual(h.sent, []);
+    assert.match(r.status().join(), /输入未确认/);
     assert.deepEqual(
       r.status().filter((x) => x.includes('处理中')),
       [],

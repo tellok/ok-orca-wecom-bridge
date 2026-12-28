@@ -127,7 +127,17 @@ test('连续输入即时转交、去重与回执不明可脱敏追踪', async ()
     read: async () => [
       { kind: 'message', id: 'orca:u1', role: 'user', text: calls[0][4], ordinal: 1 },
       { id: 't', kind: 'turn', opener: 'orca:u1', state: 'completed', ordinal: 2 },
-      { kind: 'message', id: 'm', parent: 't', role: 'assistant', text: 'private-reply', ordinal: 3 },
+      {
+        kind: 'tool-call',
+        tool: 'wecom_send_text',
+        parent: 't',
+        ordinal: 3,
+        callId: 'private-call',
+        state: 'completed',
+        observed: Date.now(),
+        args: JSON.stringify({ text: 'private-reply' }),
+        receipt: JSON.stringify({ status: 'pending', acceptedAt: Date.now() }),
+      },
     ],
     files: async () => [],
     ws: {
@@ -154,7 +164,7 @@ test('连续输入即时转交、去重与回执不明可脱敏追踪', async ()
   );
   assert.notEqual(submitted[0].trace, submitted[1].trace);
   assert.equal(events('history.matched').length, 1);
-  assert.equal(events('outbox.unknown')[0].trace, events('notify.final')[0].trace);
+  assert.equal(events('outbox.unknown')[0].trace, events('notify.explicit')[0].trace);
   assert.equal(events('outbox.unknown').length, 1);
   const log = JSON.stringify(h.lines);
   assert.doesNotMatch(log, /private|ack timeout/);

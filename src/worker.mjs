@@ -1,3 +1,4 @@
+import { synchronizer } from './schedules.mjs';
 import { connectionHealth } from './health.mjs';
 import { diagnostics } from './diagnostics.mjs';
 import { mediaCache, validLimit, MiB } from './cache.mjs';
@@ -56,6 +57,7 @@ export default async function activate(orca) {
       connection = null;
       log('info', 'connection.closed');
       clearInterval(old.timer);
+      clearInterval(old.policyTimer);
       old.close?.();
       old.health.reset();
       old.ws.disconnect();
@@ -78,6 +80,7 @@ export default async function activate(orca) {
   async function connect({ botId, secret, name }) {
     const bot = await resolveBot(name);
     if (!secret || !botId || closed) throw Error('凭证缺失');
+    if (connection?.schedules && !(await connection.schedules.sync(true))) throw Error('旧绑定说明未清理');
     disconnect();
     const health = connectionHealth(log);
     const ws = new WSClient({ botId, secret, logger: health.logger });
@@ -89,6 +92,7 @@ export default async function activate(orca) {
     void status('连接中');
     const router = bridge({ bot, account: botId, ws, storage: orca.storage, cache, alive, log });
     current.router = router;
+    current.schedules = synchronizer({ bot, router, log, alive });
     await router.restore();
     try {
       current.close = await listen(bot.id, router.submit);
@@ -98,7 +102,7 @@ export default async function activate(orca) {
       }
     } catch {
       log('warn', 'mcp.unavailable');
-      warning = 'MCP 本机通道不可用，自动回传仍可用';
+      warning = 'MCP 本机通道不可用，请检查本机工具，消息无法发出';
     }
 
     observeConnection(current, {
@@ -114,6 +118,9 @@ export default async function activate(orca) {
     current.timer = setInterval(() => {
       if (!current.conflict && ws.isConnected) router.poll().catch(() => log('warn', 'poll.failed'));
     }, 3000);
+    current.policyTimer = setInterval(() => {
+      if (alive() && !current.conflict && ws.isConnected) void current.schedules.sync();
+    }, 60000);
     ws.connect();
   }
   async function bind(args) {
@@ -133,7 +140,13 @@ export default async function activate(orca) {
     if (!old) await cli('bot', 'tools', 'add', command, '--bot', id, '--name', 'wecom-bridge');
     return { message: '已配置本机 MCP 工具，请刷新 Bot 工具列表。' };
   });
-  handle('notifications', async ({ group, flags }) => connection.router.settings(group, flags));
+  handle('notifications', async ({ group, flags }) => {
+    const current = connection;
+    const result = await current.router.settings(group, flags);
+    if (flags && !(await current.schedules.sync()))
+      return { ...result, message: '偏好已保存，部分任务未同步，请检查诊断日志。' };
+    return result;
+  });
   handle('rename', async ({ group, alias }) => {
     if (!connection) throw Error();
     await connection.router.rename(group, alias);
@@ -160,17 +173,23 @@ export default async function activate(orca) {
   handle('status', async () => ({
     ...summary(await cache.stats()),
     groups: (await connection?.router.groups()) || [],
-    message: [connection?.state || '未连接', warning, ...(connection?.router.status() || [])]
+    message: [
+      connection?.state || '未连接',
+      warning,
+      connection?.schedules?.warning(),
+      ...(connection?.router.status() || []),
+    ]
       .filter(Boolean)
       .join('\n'),
     bots: (await cli('bot', 'list')).bots.filter((b) => !b.paused).map((b) => ({ value: b.id, label: b.name })),
   }));
   handle('stop', async () => {
+    const cleaned = await connection?.schedules?.sync(true);
     disconnect();
     qr = null;
     void status('未连接');
     await orca.secrets.delete('connection');
-    return { message: '已断开并清除凭证' };
+    return { message: cleaned === false ? '已断开，部分任务说明未移除，请检查原任务。' : '已断开并清除凭证' };
   });
   handle('bind', (args) => {
     qr = null;
@@ -226,6 +245,7 @@ export function observeConnection(current, { botId, alive, log, status, onInputE
   ws.on('authenticated', () => {
     if (alive() && !current.conflict) {
       change('在线', '在线', 'success', 'info', 'connection.online');
+      void current.schedules?.sync();
       router.poll().catch(() => log('warn', 'poll.failed'));
     }
   });
