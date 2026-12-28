@@ -1,9 +1,9 @@
 {
-  "source": "84a5d3678c2e038d857eb6ebce29b4f2478f9963",
+  "source": "e21535c415ede31723f12a483a3427c70ebf6a82",
   "name": "ok-orca-wecom-bridge",
-  "oldVersion": "1.0.0",
-  "newVersion": "2.0.0",
+  "oldVersion": "2.0.0",
+  "newVersion": "2.0.1",
   "changesets": [
-    "message-relay"
+    "inline-group"
   ]
 }

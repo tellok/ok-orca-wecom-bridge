@@ -1,5 +1,11 @@
 # ok-orca-wecom-bridge
 
+## 2.0.1
+
+### Patch Changes
+
+- e21535c: 修复定时巡检中追加群请求的公开文字回传，补充来源诊断，明确独立续轮需分别交付附件和文字说明。
+
 ## 2.0.0
 
 ### Major Changes
