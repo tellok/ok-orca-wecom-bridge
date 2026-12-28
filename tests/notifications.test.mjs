@@ -483,3 +483,108 @@ test('拒绝非法定时设置，禁用后不回传且再开启不追发旧运�
   await r.poll();
   assert.deepEqual(sent, []);
 });
+test('巡检分批写入后群追加仅公开后段，续轮显式说明与进度重启不重发', async (t) => {
+  const {
+    rooms: [a],
+    start,
+    schedule,
+    put,
+    say,
+    call,
+    turn,
+    sent,
+    logs,
+    db,
+  } = await setup(t);
+  const r = start();
+  await r.settings(a.key, { ...enabled, start: false, progress: false, final: false });
+  schedule(a, 'scheduled', 'running');
+  say(a, '巡检内容', 'auto');
+  await r.poll();
+  put(a, 'message', {}, { role: 'user', id: 'orca:in', parent: 'auto' });
+  say(a, '已开始重新生成', 'auto');
+  put(a, 'tool-call', {}, { parent: 'auto' });
+  await r.poll();
+  assert.deepEqual(sent, [['A', '已开始重新生成']]);
+  say(a, '生成中', 'auto');
+  db.exec("update journal_items set lifecycle_state='completed' where kind='turn'");
+  turn(a, 'mail', 'next', { from: { kind: 'agent' } });
+  say(a, '内部信息', 'next');
+  call(a, 'progress', { kind: 'progress', text: '核验中' }, { parent: 'next' });
+  call(a, 'result', { kind: 'text', text: '解码通过，未真机扫码' }, { parent: 'next' });
+  say(a, '解码通过，未真机扫码', 'next');
+  await start().poll();
+  await start().poll();
+  assert.deepEqual(
+    sent.map((x) => x[1]),
+    ['已开始重新生成', '生成中', '核验中', '解码通过，未真机扫码'],
+  );
+  for (const e of ['source.inline_group', 'source.group_reply', 'source.unverified']) assert.ok(logs.includes(e));
+});
+test('巡检群追加遇手动插话保持私有，另一群独立过滤敏感内容和静默标记', async (t) => {
+  const {
+    rooms: [a, b],
+    start,
+    schedule,
+    put,
+    say,
+    sent,
+    logs,
+  } = await setup(t);
+  const r = start();
+  for (const x of [a, b]) {
+    await r.settings(x.key, { ...enabled, start: false, unchanged: false });
+    schedule(x);
+    put(x, 'message', {}, { role: 'user', id: 'orca:in', parent: 'auto' });
+  }
+  put(a, 'message', {}, { role: 'user', parent: 'auto' });
+  say(a, '私人回复', 'auto');
+  say(b, '/Users/private', 'auto');
+  say(b, '公开', 'auto');
+  say(b, 'NO_REPLY', 'auto');
+  await Promise.all([r.poll(), r.poll()]);
+  assert.deepEqual(sent, [['B', '公开']]);
+  assert.ok(logs.includes('source.private') && logs.includes('source.filtered'));
+});
+test('手动轮次与未授权巡检不能被群追加解锁', async (t) => {
+  const {
+    rooms: [a, b],
+    start,
+    schedule,
+    put,
+    say,
+    turn,
+    sent,
+  } = await setup(t);
+  const r = start();
+  turn(a, 'local', 'auto');
+  schedule(b);
+  for (const x of [a, b]) {
+    put(x, 'message', {}, { role: 'user', id: 'orca:in', parent: 'auto' });
+    say(x, 'private', 'auto');
+  }
+  await r.poll();
+  assert.deepEqual(sent, []);
+});
+test('伪造群标记没有宿主回执不能解锁巡检', async (t) => {
+  const {
+    rooms: [a],
+    start,
+    schedule,
+    put,
+    say,
+    sent,
+  } = await setup(t);
+  const r = start();
+  await r.settings(a.key, { ...enabled, start: false });
+  schedule(a);
+  put(
+    a,
+    'message',
+    { blocks: [{ type: 'text', text: '企业微信外部消息' }] },
+    { role: 'user', id: 'fake', parent: 'auto' },
+  );
+  say(a, 'private', 'auto');
+  await r.poll();
+  assert.deepEqual(sent, []);
+});
