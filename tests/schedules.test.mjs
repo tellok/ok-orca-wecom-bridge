@@ -1,0 +1,157 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { synchronizer } from '../src/schedules.mjs';
+import { deliveryRule } from '../src/policy.mjs';
+import { defaults } from '../src/notifications.mjs';
+import { prompt, folder } from '../src/media.mjs';
+import { rm } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { randomUUID } from 'node:crypto';
+const business = '任务内容 private\n只在工作日运行。\nNO_REPLY\n';
+function setup() {
+  const task = {
+    id: 'example',
+    prompt: business,
+    updatedAt: 1,
+    bot: { botId: 'bot', runsIn: 'chat', chat: { sessionId: 'session' } },
+    rrule: '0 10 * * *',
+  };
+  const state = {
+    tasks: [task],
+    rooms: [{ id: 'session', flags: { ...defaults } }],
+    chats: [{ id: 'session' }],
+    edits: [],
+    logs: [],
+    alive: true,
+  };
+  const call = async (area, op, ...args) => {
+    if (area === 'bot') return { chats: state.chats };
+    if (op === 'list') return { automations: structuredClone(state.tasks) };
+    const t = state.tasks.find((x) => x.id === args[0]);
+    if (op === 'show') {
+      state.show?.(t);
+      return { automation: structuredClone(t) };
+    }
+    assert.equal(op, 'edit');
+    assert.equal(args.length, 3);
+    assert.equal(args[1], '--prompt');
+    if (state.fail) throw Error('private');
+    state.edits.push(args[0]);
+    if (!state.ignore) t.prompt = args[2];
+    return {};
+  };
+  const create = () =>
+    synchronizer({
+      bot: { id: 'bot' },
+      router: { bindings: async () => state.rooms },
+      alive: () => state.alive,
+      call,
+      log: (level, event) => state.logs.push(event),
+    });
+  return { task, state, create, ...create() };
+}
+test('入站与定时任务共用四工具说明，原业务前缀逐字保留，重启并发幂等', async (t) => {
+  const { task, state, create, sync } = setup();
+  const key = randomUUID();
+  t.after(() => rm(dirname(folder(key)), { force: true, recursive: true }));
+  const text = await prompt({}, { from: { userid: 'u' }, msgtype: 'text', text: { content: 'test' } }, key);
+  assert.ok(text.includes(deliveryRule));
+  for (const k of ['text', 'progress', 'image', 'file']) assert.ok(deliveryRule.includes('wecom_send_' + k));
+  await Promise.all([sync(), sync(), sync()]);
+  await create().sync();
+  assert.ok(task.prompt.startsWith(business + '\n\n') && task.prompt.includes(deliveryRule));
+  assert.equal(state.edits.length, 1);
+});
+test('周期发现新任务，业务区修改保留，解绑只删除托管段', async () => {
+  const { task, state, sync } = setup();
+  state.tasks = [];
+  await sync();
+  state.tasks.push(task);
+  await sync();
+  task.prompt = '新增' + task.prompt + '尾注';
+  await sync();
+  await sync(true);
+  assert.equal(task.prompt, '新增' + business + '尾注');
+  assert.equal(state.edits.length, 3);
+});
+for (const [field, label] of Object.entries({
+  start: '开始',
+  progress: '公开进度',
+  final: '处理结果',
+  unchanged: '无变化简报',
+}))
+  test('按群同步通知偏好 ' + field, async () => {
+    const { task, state, sync } = setup();
+    await sync();
+    state.rooms[0].flags[field] = false;
+    await sync();
+    assert.ok(task.prompt.includes(label + '关闭'));
+    assert.equal(task.prompt.split(deliveryRule).length, 2);
+    state.rooms[0].flags.enabled = false;
+    await sync();
+    assert.equal(task.prompt, business);
+  });
+test('跳过其他 Bot、其他群、Home、已关闭会话、新会话与纯事件任务', async () => {
+  const { task, state, sync } = setup();
+  for (const modify of [
+    (x) => (x.bot.botId = 'other'),
+    (x) => (x.bot.chat.sessionId = 'other'),
+    (x) => (x.bot.runsIn = 'new'),
+    (x) => (x.rrule = null),
+    (x) => (x.rrule = 'none'),
+  ]) {
+    const t = structuredClone(task);
+    modify(t);
+    state.tasks = [t];
+    await sync();
+  }
+  state.tasks = [task];
+  state.chats[0].home = true;
+  await sync();
+  state.chats[0].home = false;
+  state.chats[0].closed = true;
+  await sync();
+  assert.deepEqual(state.edits, []);
+});
+test('任务移出绑定群恢复业务原文', async () => {
+  const { task, sync } = setup();
+  await sync();
+  task.bot.chat.sessionId = 'other';
+  await sync();
+  assert.equal(task.prompt, business);
+});
+test('托管段被手改、重复或提示截断时拒绝覆盖', async () => {
+  const { task, state, sync } = setup();
+  await sync();
+  const old = task.prompt;
+  task.prompt = old.replace(deliveryRule, 'private');
+  assert.equal(await sync(), false);
+  task.prompt = old + old;
+  assert.equal(await sync(), false);
+  task.prompt = business;
+  task.promptTruncated = true;
+  assert.equal(await sync(), false);
+  assert.equal(state.edits.length, 1);
+});
+test('写前重读发现业务并发编辑，保留新值', async () => {
+  const { task, state, sync } = setup();
+  state.show = (t) => (t.prompt = '并发编辑');
+  assert.equal(await sync(), false);
+  assert.equal(task.prompt, '并发编辑');
+  assert.deepEqual(state.edits, []);
+  assert.ok(state.logs.includes('schedule.changed'));
+});
+test('写入失败与回读不一致可诊断，恢复后同步，不记录原文', async () => {
+  const { task, state, sync, warning } = setup();
+  state.fail = true;
+  assert.equal(await sync(), false);
+  state.fail = false;
+  state.ignore = true;
+  assert.equal(await sync(), false);
+  assert.ok(warning());
+  state.ignore = false;
+  assert.equal(await sync(), true);
+  assert.equal(warning(), '');
+  assert.ok(task.prompt.includes(deliveryRule));
+  assert.doesNotMatch(JSON.stringify(state.logs), /private|example|session/);
+});

@@ -199,7 +199,6 @@ export function bridge({
       } catch (e) {
         log('error', 'input.failed.' + stage, { ...trace, ms: Date.now() - start, code: e?.code });
         errors.set(key, '输入未确认，请检查 Orca 与媒体权限');
-        if (alive()) await post(ws, r.target, '暂时无法确认输入，请检查「Orca WeCom Bridge」面板。').catch(() => {});
         throw e;
       } finally {
         await cache?.release([mediaKey]).catch(() => log('warn', 'cache.release_failed', trace));
@@ -242,23 +241,25 @@ export function bridge({
           return;
         }
         const rows = await read(id, r.since, r.cursor || 0);
+        errors.delete('read:' + key);
         if (!rows.length) return;
         const events = messages(r, rows, log);
         const consumed = new Set(r.forwarded);
         log('debug', 'history.matched', { room: key, rows: rows.length, outputs: events.length });
         for (const e of events) {
           // Explicit deliveries use only the host call identity, never content or filename.
-          const marker = e.callId ? hash(id, 'call', e.callId) : e.id;
+          const marker = hash(id, 'call', e.callId);
           if (consumed.has(marker)) {
-            if (e.callId) log('debug', 'call.duplicate', { room: key, trace: e.callId });
+            log('debug', 'call.duplicate', { room: key, trace: e.callId });
             continue;
           }
           consumed.add(marker);
-          const trace = { room: key, trace: e.callId || marker };
+          const trace = { room: key, trace: e.callId };
           r.forwarded.push(marker);
           await save(r);
           if (!alive()) return;
           log('info', 'notify.' + e.phase, trace);
+          log('debug', 'call.' + e.kind, trace);
           try {
             if (e.text) {
               for (const part of split(e.text)) {
@@ -274,20 +275,16 @@ export function bridge({
         }
         // An unsealed journal record can change in place. Advance only
         // across immutable records. Later calls are still consumed immediately.
-        const open = rows.find(
-          (x) =>
-            (x.kind === 'turn' || x.tool) && !['completed', 'failed', 'cancelled', 'interrupted'].includes(x.state),
-        );
+        const open = rows.find((x) => x.tool && !['completed', 'failed', 'cancelled', 'interrupted'].includes(x.state));
         const cursor = open ? open.ordinal - 1 : rows.at(-1).ordinal;
         if (Number.isSafeInteger(cursor) && cursor > (r.cursor || 0)) {
           r.cursor = cursor;
           await save(r);
         }
-        errors.delete(key);
       });
     } catch (err) {
       log('warn', 'relay.read_failed', { room: key, code: err?.code });
-      errors.set(key, '读取或存储异常，请检查日志');
+      errors.set('read:' + key, '读取或存储异常，请检查日志');
     } finally {
       reading.delete(key);
       // A callback may have raced the SQLite snapshot. Coalesce it per room.
@@ -321,6 +318,19 @@ export function bridge({
   }
 
   return {
+    async bindings() {
+      const all = await rooms();
+      return all
+        .filter(
+          (r) =>
+            r.group &&
+            !r.rebuilding &&
+            r.id &&
+            r.key === hash(bot.id, account, 'group', r.target) &&
+            all.filter((x) => x.id === r.id).length === 1,
+        )
+        .map((r) => ({ id: r.id, flags: r.automation?.flags || defaults }));
+    },
     submit,
     settings,
     groups,

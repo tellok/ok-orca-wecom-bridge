@@ -8,10 +8,10 @@ const name = atom(''),
   message = atom('请先刷新，选择要接入的 Orca Bot。'),
   busy = atom(false);
 const labels = {
-  enabled: '自动回传定时任务',
+  enabled: '自动同步定时任务发送说明',
   start: '任务开始时通知',
-  progress: '回传公开执行进度',
-  final: '回传最终处理结果',
+  progress: '通知公开执行进度',
+  final: '通知最终处理结果',
   unchanged: '无变化时简短通知',
 };
 const flags = atom<Record<string, boolean>>({}),
@@ -117,7 +117,9 @@ export default function Panel() {
           </Button>
           {read(group) && read(loaded) === read(group) ? (
             <Stack>
-              <Text>仅回传开启后开始的定时任务。请确保主代理的公开输出适合群内阅读。手动对话不自动转发。</Text>
+              <Text>
+                以下偏好写入本群定时任务的交付说明。只有模型调用工具才会发送。关闭同步会移除托管说明，不会禁用工具。
+              </Text>
               {Object.entries(labels).map(([k, label]) => (
                 <Checkbox
                   key={k}

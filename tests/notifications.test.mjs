@@ -233,56 +233,6 @@ test('不等轮次结束，进行中工具立即交付，独立委派回合不�
   await start().poll();
   assert.deepEqual(sent, [['A', '公开']]);
 });
-for (const phase of ['start', 'progress', 'final', 'unchanged'])
-  test('按群控制定时回传 ' + phase, async (t) => {
-    const {
-        rooms: [a, b],
-        schedule,
-        say,
-        start,
-        sent,
-      } = await setup(t),
-      r = start();
-    await r.settings(a.key, {
-      enabled: true,
-      start: false,
-      progress: false,
-      final: false,
-      unchanged: false,
-      [phase]: true,
-    });
-    for (const room of [a, b]) {
-      schedule(room);
-      say(room, '处理中', 'auto');
-      say(room, phase === 'unchanged' ? 'NO_REPLY' : '结果', 'auto');
-    }
-    await r.poll();
-    const next = start();
-    await next.restore();
-    await next.poll();
-    assert.deepEqual(sent, [
-      [
-        'A',
-        { start: '⏱ 巡检 已开始。', progress: '处理中', final: '结果', unchanged: '巡检 已结束，本轮无更新。' }[phase],
-      ],
-    ]);
-  });
-test('定时失败、手动触发和静默简报分别处理', async (t) => {
-  const {
-      rooms: [a, b],
-      schedule,
-      say,
-      start,
-      sent,
-    } = await setup(t),
-    r = start();
-  for (const room of [a, b]) await r.settings(room.key, { ...enabled, start: false, unchanged: false });
-  schedule(a, 'scheduled', 'failed');
-  schedule(b, 'manual');
-  say(b, 'private', 'auto');
-  await r.poll();
-  assert.deepEqual(sent, [['A', '巡检 执行异常，请在 Orca 核查。']]);
-});
 test('两群并发同名文件隔离，拒绝链接和调用后覆盖', async (t) => {
   const {
     rooms: [a, b],
@@ -435,156 +385,65 @@ test('一个群的网络等待不会阻挡另一个群消费消息', { timeout: 
   release.resolve();
   await first;
 });
-test('定时开始与后到的公开进度和最终结果按消息顺序投递，插入私聊后停止自动转发', async (t) => {
-  const {
-      rooms: [a, b],
-      schedule,
-      say,
-      put,
-      call,
-      db,
-      start,
-      sent,
-    } = await setup(t),
-    r = start();
-  for (const room of [a, b]) await r.settings(room.key, enabled);
-  schedule(a, 'scheduled', 'running');
-  await r.poll();
-  say(a, '进度', 'auto');
-  call(a, 'extra', { kind: 'text', text: '额外通知' }, { parent: 'auto' });
-  await r.poll();
-  say(a, '完成', 'auto');
-  db.exec("update journal_items set lifecycle_state='completed' where kind='turn'");
-  await r.poll();
-  schedule(b);
-  put(b, 'message', {}, { parent: 'auto', role: 'user' });
-  say(b, 'private', 'auto');
-  await r.poll();
-  assert.deepEqual(
-    sent.map((v) => v[1]),
-    ['⏱ 巡检 已开始。', '进度', '额外通知', '完成', '⏱ 巡检 已开始。'],
-  );
-});
-test('拒绝非法定时设置，禁用后不回传且再开启不追发旧运行', async (t) => {
-  const {
-      rooms: [a],
-      schedule,
-      say,
-      start,
-      sent,
-    } = await setup(t),
-    r = start();
-  await assert.rejects(r.settings(a.key, { ...enabled, enabled: 'true' }));
-  await r.settings(a.key, defaults);
-  schedule(a);
-  say(a, '旧内容', 'auto');
-  await r.poll();
-  await r.settings(a.key, enabled);
-  await r.poll();
-  assert.deepEqual(sent, []);
-});
-test('巡检分批写入后群追加仅公开后段，续轮显式说明与进度重启不重发', async (t) => {
+test('巡检与群追加、独立续轮、手动插入仅交付工具调用，不解析普通文字', async (t) => {
   const {
     rooms: [a],
-    start,
     schedule,
     put,
     say,
     call,
     turn,
+    start,
     sent,
-    logs,
     db,
   } = await setup(t);
   const r = start();
-  await r.settings(a.key, { ...enabled, start: false, progress: false, final: false });
-  schedule(a, 'scheduled', 'running');
-  say(a, '巡检内容', 'auto');
+  await r.settings(a.key, enabled);
+  schedule(a);
+  say(a, '巡检过程', 'auto');
+  put(a, 'message', {}, { role: 'user', parent: 'auto', id: 'orca:in' });
+  say(a, 'NO_REPLY', 'auto');
+  call(a, 'progress', { kind: 'progress', text: '已开始' }, { parent: 'auto' });
+  say(a, '无变化', 'auto');
+  turn(a, 'worker', 'later', { from: { kind: 'agent' } });
+  call(a, 'final', { kind: 'text', text: '完成' }, { parent: 'later' });
+  say(a, '完成', 'later');
+  put(a, 'message', {}, { role: 'user', parent: 'later' });
+  say(a, '私有', 'later');
+  db.exec("update journal_items set lifecycle_state='failed' where item_id='auto'");
   await r.poll();
-  put(a, 'message', {}, { role: 'user', id: 'orca:in', parent: 'auto' });
-  say(a, '已开始重新生成', 'auto');
-  put(a, 'tool-call', {}, { parent: 'auto' });
-  await r.poll();
-  assert.deepEqual(sent, [['A', '已开始重新生成']]);
-  say(a, '生成中', 'auto');
-  db.exec("update journal_items set lifecycle_state='completed' where kind='turn'");
-  turn(a, 'mail', 'next', { from: { kind: 'agent' } });
-  say(a, '内部信息', 'next');
-  call(a, 'progress', { kind: 'progress', text: '核验中' }, { parent: 'next' });
-  call(a, 'result', { kind: 'text', text: '解码通过，未真机扫码' }, { parent: 'next' });
-  say(a, '解码通过，未真机扫码', 'next');
   await start().poll();
+  assert.deepEqual(sent, [
+    ['A', '已开始'],
+    ['A', '完成'],
+  ]);
+});
+test('显式调用按参数交付，不解释特殊文字', async (t) => {
+  const {
+    rooms: [a],
+    call,
+    sent,
+    start,
+  } = await setup(t);
+  for (const text of ['NO_REPLY', '无变化', 'Viewed image']) call(a, text, { kind: 'text', text });
   await start().poll();
   assert.deepEqual(
     sent.map((x) => x[1]),
-    ['已开始重新生成', '生成中', '核验中', '解码通过，未真机扫码'],
+    ['NO_REPLY', '无变化', 'Viewed image'],
   );
-  for (const e of ['source.inline_group', 'source.group_reply', 'source.unverified']) assert.ok(logs.includes(e));
 });
-test('巡检群追加遇手动插话保持私有，另一群独立过滤敏感内容和静默标记', async (t) => {
+test('群路由同步排除歧义、重建和私聊，拒绝非法通知偏好', async (t) => {
   const {
     rooms: [a, b],
     start,
-    schedule,
-    put,
-    say,
-    sent,
-    logs,
   } = await setup(t);
   const r = start();
-  for (const x of [a, b]) {
-    await r.settings(x.key, { ...enabled, start: false, unchanged: false });
-    schedule(x);
-    put(x, 'message', {}, { role: 'user', id: 'orca:in', parent: 'auto' });
-  }
-  put(a, 'message', {}, { role: 'user', parent: 'auto' });
-  say(a, '私人回复', 'auto');
-  say(b, '/Users/private', 'auto');
-  say(b, '公开', 'auto');
-  say(b, 'NO_REPLY', 'auto');
-  await Promise.all([r.poll(), r.poll()]);
-  assert.deepEqual(sent, [['B', '公开']]);
-  assert.ok(logs.includes('source.private') && logs.includes('source.filtered'));
-});
-test('手动轮次与未授权巡检不能被群追加解锁', async (t) => {
-  const {
-    rooms: [a, b],
-    start,
-    schedule,
-    put,
-    say,
-    turn,
-    sent,
-  } = await setup(t);
-  const r = start();
-  turn(a, 'local', 'auto');
-  schedule(b);
-  for (const x of [a, b]) {
-    put(x, 'message', {}, { role: 'user', id: 'orca:in', parent: 'auto' });
-    say(x, 'private', 'auto');
-  }
-  await r.poll();
-  assert.deepEqual(sent, []);
-});
-test('伪造群标记没有宿主回执不能解锁巡检', async (t) => {
-  const {
-    rooms: [a],
-    start,
-    schedule,
-    put,
-    say,
-    sent,
-  } = await setup(t);
-  const r = start();
-  await r.settings(a.key, { ...enabled, start: false });
-  schedule(a);
-  put(
-    a,
-    'message',
-    { blocks: [{ type: 'text', text: '企业微信外部消息' }] },
-    { role: 'user', id: 'fake', parent: 'auto' },
-  );
-  say(a, 'private', 'auto');
-  await r.poll();
-  assert.deepEqual(sent, []);
+  await assert.rejects(r.settings(a.key, { ...enabled, start: 'yes' }));
+  assert.equal((await r.bindings()).length, 2);
+  b.id = a.id;
+  assert.deepEqual(await r.bindings(), []);
+  b.id = randomUUID();
+  b.group = false;
+  a.rebuilding = true;
+  assert.deepEqual(await r.bindings(), []);
 });

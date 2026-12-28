@@ -89,7 +89,7 @@ test('插件和侧栏使用英文名并保留原标识', () => {
   const panel = manifest.contributes.panels.find((item) => item.id === 'wecom-bridge');
   assert.equal(panel?.title, manifest.name);
 });
-test('输入未确认时提示检查英文名面板', async () => {
+test('输入未确认时仅本机提示，不向群发送错误', async () => {
   const { start, sent } = rig();
   const r = start({
     send: async () => {
@@ -97,7 +97,8 @@ test('输入未确认时提示检查英文名面板', async () => {
     },
   });
   await assert.rejects(r.receive(body), /发送失败/);
-  assert.deepEqual(sent, [[body.chatid, '暂时无法确认输入，请检查「Orca WeCom Bridge」面板。']]);
+  assert.deepEqual(sent, []);
+  assert.match(r.status().join(), /输入未确认/);
 });
 test('并发首条、重复回调和进行中插入都复用同一会话', async () => {
   const { start, calls } = rig(),
@@ -119,7 +120,7 @@ test('跨重启不重发，超过 100 条工具调用，跳过中间片段和本
   assert.equal(sent.length, 0);
   rows.push(...Array.from({ length: 150 }, (_, i) => ({ kind: 'tool', parent: 't', text: 'private', ordinal: 4 + i })));
   await r.poll();
-  assert.equal(sent.length, 1);
+  assert.equal(sent.length, 0);
   rows.push(
     { ...line, id: 'final', text: '完成', ordinal: 155 },
     { ...line, id: 'other', parent: 'other', text: 'private', ordinal: 156 },
@@ -134,7 +135,7 @@ test('跨重启不重发，超过 100 条工具调用，跳过中间片段和本
   await r.poll();
   assert.deepEqual(
     sent.map((x) => x[1]),
-    ['第一段'],
+    [],
   );
   await r.receive({ ...body, msgid: '2' });
   assert.equal(calls[1][0], 'id1');
@@ -179,7 +180,7 @@ test('未给群名时可以补录且重启后仍复用原会话', async () => {
   assert.equal((await next.groups())[0].label, '企业微信-产品组-678abc');
   assert.equal(calls[1][0], calls[0][0]);
 });
-test('相同内容的不同输出都需要交付，共享轮次只发一次', async () => {
+test('共享轮次中相同内容的普通输出均不交付', async () => {
   const { start, calls, sent, rows } = rig(),
     r = start();
   await r.receive(body);
@@ -194,7 +195,7 @@ test('相同内容的不同输出都需要交付，共享轮次只发一次', as
   );
   await r.poll();
   await r.poll();
-  assert.equal(sent.length, 2);
+  assert.equal(sent.length, 0);
   assert.deepEqual(r.status(), []);
 });
 
