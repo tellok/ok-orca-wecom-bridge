@@ -1,9 +1,9 @@
 {
-  "source": "e21535c415ede31723f12a483a3427c70ebf6a82",
+  "source": "0421a06524df3b39fcdf40d7cb30f4198db2f3be",
   "name": "ok-orca-wecom-bridge",
-  "oldVersion": "2.0.0",
-  "newVersion": "2.0.1",
+  "oldVersion": "2.0.1",
+  "newVersion": "3.0.0",
   "changesets": [
-    "inline-group"
+    "explicit-only"
   ]
 }
