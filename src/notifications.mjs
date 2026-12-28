@@ -58,6 +58,7 @@ export function messages(room, rows, log = () => {}) {
     events = [],
     sources = new Map(),
     tails = new Map(),
+    inline = new Map(),
     privateTurns = new Set();
   const flags = room.automation?.flags;
   const turns = new Map(rows.filter((r) => r.kind === 'turn').map((r) => [r.id, r]));
@@ -69,6 +70,15 @@ export function messages(room, rows, log = () => {}) {
     if (row.role !== 'user' || row.kind !== 'message') continue;
     if (inputs.has(row.id)) {
       sources.set(row.id, { group: true });
+      // A verified --now input is a boundary only inside an authorized schedule.
+      // Never promote a manual/unknown turn, or retroactively publish earlier text.
+      if (room.group && row.parent && !openers.has(row.id)) {
+        const parent = turns.get(row.parent);
+        if (parent && parent.ordinal < row.ordinal && sources.get(parent.opener)?.run) {
+          if (!inline.has(parent.id)) inline.set(parent.id, row.ordinal);
+          log('debug', 'source.inline_group', { room: room.key, trace: row.id, item: row.ordinal });
+        }
+      }
       continue;
     }
     if (!openers.has(row.id) && (row.parent || current)) privateTurns.add(row.parent || current);
@@ -112,8 +122,15 @@ export function messages(room, rows, log = () => {}) {
   for (const row of rows) {
     const turn = turns.get(row.parent),
       source = sources.get(turn?.opener);
-    if (!source || privateTurns.has(row.parent) || row.kind !== 'message' || row.role !== 'assistant' || !row.id)
+    if (row.kind !== 'message' || row.role !== 'assistant' || !row.id) continue;
+    if (!source || privateTurns.has(row.parent)) {
+      log('debug', source ? 'source.private' : 'source.unverified', {
+        room: room.key,
+        trace: row.id,
+        item: row.ordinal,
+      });
       continue;
+    }
     const final = tails.get(row.parent) === row;
     if (final && turn.state !== 'completed') continue;
     const phase = final ? 'final' : 'progress';
@@ -130,7 +147,13 @@ export function messages(room, rows, log = () => {}) {
           });
         continue;
       }
-      if (!flags[phase] || /\[wecom:|\/Users\/|-----BEGIN .*PRIVATE KEY|\bBearer\s+\S+/i.test(text)) continue;
+      const groupReply = row.ordinal > (inline.get(row.parent) ?? Infinity);
+      if (!groupReply && !flags[phase]) continue;
+      if (/\[wecom:|\/Users\/|-----BEGIN .*PRIVATE KEY|\bBearer\s+\S+/i.test(text)) {
+        log('debug', 'source.filtered', { room: room.key, trace: row.id, item: row.ordinal });
+        continue;
+      }
+      if (groupReply) log('debug', 'source.group_reply', { room: room.key, trace: row.id, item: row.ordinal });
     }
     events.push({ ordinal: row.ordinal, id: hash('message', row.id), phase, text });
   }

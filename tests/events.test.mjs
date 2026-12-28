@@ -109,6 +109,7 @@ test('真实 stdio 握手和本机套接字，四种工具、拒绝令牌、群�
   assert.equal(c.getServerVersion().version, manifest.version);
   const { tools } = await c.listTools();
   assert.equal(tools.length, 4);
+  for (const tool of tools) assert.match(tool.description, /独立续轮.*wecom_send_progress.*最终说明必须用 wecom_send_text/);
   assert.equal(tools.filter((t) => t.name.startsWith('wecom_send_')).length, 4);
   for (const kind of ['text', 'image', 'file']) {
     const args = kind === 'text' ? { text: '主动通知' } : { name: 'report.' + (kind === 'image' ? 'png' : 'pdf') };

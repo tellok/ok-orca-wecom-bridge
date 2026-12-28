@@ -35,7 +35,7 @@ for (const [kind, title] of Object.entries({
       title,
       description:
         title +
-        '到当前会话唯一绑定的企微群。仅显式要求或确需交付时使用，独立调用即使同文也会分别发送，不要重复提交。pending 只表示待核验，未确认送达。',
+        '到当前会话唯一绑定的企微群。仅显式要求或确需交付时使用。企微群委派的独立续轮不会自动回传文字，公开进度用 wecom_send_progress，最终说明必须用 wecom_send_text，发送附件不能代替文字说明。独立调用即使同文也会分别发送，不要重复提交。pending 只表示待核验，未确认送达。',
       inputSchema: schema,
       outputSchema: {
         acceptedAt: z.number().int().describe('本机受理时间，非送达确认'),
