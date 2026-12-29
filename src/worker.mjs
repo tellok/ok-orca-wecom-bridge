@@ -90,7 +90,16 @@ export default async function activate(orca) {
     connection = current;
     log('info', 'connection.start');
     void status('连接中');
-    const router = bridge({ bot, account: botId, ws, storage: orca.storage, cache, alive, log });
+    const router = bridge({
+      bot,
+      account: botId,
+      ws,
+      storage: orca.storage,
+      cache,
+      alive,
+      connected: () => alive() && ws.isConnected && !current.conflict,
+      log,
+    });
     current.router = router;
     current.schedules = synchronizer({ bot, router, log, alive });
     await router.restore();

@@ -1,3 +1,4 @@
+import { waiting } from './waiting.mjs';
 import { deletedChat, journal } from './journal.mjs';
 import { MissingChat, launchRoom, hash, groupTitle, migratedRoom, ensureRoom, sendNow, route } from './session.mjs';
 import { messages, preferences, defaults, validate } from './notifications.mjs';
@@ -35,6 +36,8 @@ export function bridge({
   read = journal,
   prepare = prompt,
   alive = () => true,
+  connected = alive,
+  schedule = setTimeout,
 }) {
   const locks = new Map(),
     errors = new Map(),
@@ -51,6 +54,15 @@ export function bridge({
     return next;
   }
 
+  const arm = waiting({
+    storage,
+    serial,
+    post: (target, line) => post(ws, target, line),
+    read,
+    connected,
+    log,
+    schedule,
+  });
   const save = async (room) => {
     if (!alive()) throw Error('连接已失效');
     try {
@@ -137,9 +149,14 @@ export function bridge({
       video: b.msgtype === 'video',
       mixed: b.msgtype === 'mixed',
     });
+    const wait = b.chattype === 'group' ? arm(info, mid, start, prefix) : null;
     return serial(key, async () => {
       let r = (await storage.get(prefix + key)) || fresh(info);
-      if (r.seen.includes(mid)) return log('debug', 'input.duplicate', trace);
+      if (r.seen.includes(mid)) {
+        wait?.cancel();
+        return log('debug', 'input.duplicate', trace);
+      }
+      wait?.admit();
       errors.delete(key);
       const priorTitle = r.title;
       const mediaKey = hash(key, b.msgid);
@@ -193,6 +210,7 @@ export function bridge({
           r.inputs?.includes('orca:' + operation)
         )
           throw Error('无法核实宿主回执');
+        wait?.bind(r.id, 'orca:' + operation);
         r.inputs = [...(r.inputs || []).slice(-999), 'orca:' + operation];
         await save(r);
         log('info', 'agent.submitted', { ...trace, request: receipt.requestId, receipt: true, ms: Date.now() - start });
@@ -203,6 +221,9 @@ export function bridge({
       } finally {
         await cache?.release([mediaKey]).catch(() => log('warn', 'cache.release_failed', trace));
       }
+    }).catch((error) => {
+      wait?.cancel();
+      throw error;
     });
   }
   async function submit(input) {
