@@ -16,12 +16,18 @@ export async function journal(
     throw Error('无效会话');
   // Do not project chat text, user prompts, schedules or worker output.
   const sql = `SELECT ordinal,kind,turn_item_id AS parent,lifecycle_state AS state,
+    coalesce((SELECT u.item_id FROM journal_items u
+      WHERE u.session_id=c.session_id AND u.turn_item_id=c.turn_item_id
+      AND u.ordinal<c.ordinal AND u.kind='message' AND u.message_role='user'
+      AND u.root=1 AND u.hidden=0 AND u.subagent_row=0 ORDER BY u.ordinal DESC LIMIT 1),
+      (SELECT t.opener_item_id FROM journal_items t WHERE t.session_id=c.session_id
+      AND t.item_id=c.turn_item_id AND t.kind='turn')) AS source,
     json_extract(payload_json,'$.observedAt') AS observed,
     json_extract(payload_json,'$.body.mcpIdentity.tool') AS tool,
     json_extract(payload_json,'$.body.callId') AS callId,
     json_extract(payload_json,'$.body.input') AS args,
     json_extract(payload_json,'$.body.output.head') AS receipt
-    FROM journal_items WHERE session_id='${id}' AND ordinal>${cursor}
+    FROM journal_items c WHERE session_id='${id}' AND ordinal>${cursor}
     AND root=1 AND hidden=0 AND subagent_row=0 AND kind='tool-call'
     AND json_type(payload_json,'$.observedAt')='integer' AND json_extract(payload_json,'$.observedAt')>=${since}
     AND json_extract(payload_json,'$.body.mcpIdentity.server')='wecom-bridge'

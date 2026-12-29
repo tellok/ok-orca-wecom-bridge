@@ -155,3 +155,19 @@ test('写入失败与回读不一致可诊断，恢复后同步，不记录原�
   assert.ok(task.prompt.includes(deliveryRule));
   assert.doesNotMatch(JSON.stringify(state.logs), /private|example|session/);
 });
+
+test('群提及在正文前要求先发首句原文再执行，私聊和定时不注入', async (t) => {
+  const key = randomUUID();
+  t.after(() => rm(dirname(folder(key)), { force: true, recursive: true }));
+  const input = { from: { userid: 'u' }, msgtype: 'text', text: { content: '请排查标题栏' } };
+  const group = await prompt({}, { ...input, chattype: 'group' }, key);
+  const rule =
+    /每次群 @（包括同轮追加）.*第一项操作必须调用 wecom_send_progress.*第一句公开处理计划原文.*再查资料、执行命令或委派.*只调用一次 wecom_send_text/;
+  assert.match(group.split('【本次消息】')[0], rule);
+  assert.ok(group.includes('【本次消息】') && group.includes(input.text.content));
+  assert.doesNotMatch(await prompt({}, { ...input, chattype: 'single' }, key), /每次群 @/);
+  const { task, sync } = setup();
+  await sync();
+  assert.ok(task.prompt.includes(deliveryRule));
+  assert.doesNotMatch(task.prompt, /每次群 @/);
+});
