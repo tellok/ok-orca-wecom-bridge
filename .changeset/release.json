@@ -1,10 +1,9 @@
 {
-  "source": "f0c57c77c07bb30e14df493b18dd92a60e6449ce",
+  "source": "e4e3b89890788c47dcf0c44e75fa2f61afcc529e",
   "name": "ok-orca-wecom-bridge",
-  "oldVersion": "3.0.0",
-  "newVersion": "3.1.0",
+  "oldVersion": "3.1.0",
+  "newVersion": "3.2.0",
   "changesets": [
-    "group-first-progress",
-    "restore-group-wait"
+    "sync-session-names"
   ]
 }
