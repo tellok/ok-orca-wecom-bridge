@@ -1,5 +1,11 @@
 # ok-orca-wecom-bridge
 
+## 3.2.0
+
+### Minor Changes
+
+- e4e3b89: 自动获取并缓存企微私聊和群聊名称，同步已有会话标题并保留手动备注和历史记录。
+
 ## 3.1.0
 
 ### Minor Changes
