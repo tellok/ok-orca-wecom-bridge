@@ -17,7 +17,7 @@ test('群名只截短展示 ID，群内共享，跨群、私聊、账号隔离',
   assert.equal(r({ chatid: '12345678xyz' }).title, '企业微信-设计-678xyz');
   assert.notEqual(r().key, r({ chatid: 'different678abc' }).key);
   assert.equal(r({ chatid: 'abc' }).title, '企业微信-设计-abc');
-  assert.equal(r({ chattype: 'single', from: { userid: '123456789' } }).title, '企业微信-私聊-12345678');
+  assert.equal(r({ chattype: 'single', from: { userid: '123456789' } }).title, '企业微信-私聊-23456789');
   assert.equal(r().key, r({ from: { userid: 'b' } }).key);
   assert.notEqual(r().key, r({ chatid: '12345678xyz' }).key);
   assert.notEqual(r().key, route(bot, 'b', body).key);
@@ -238,7 +238,6 @@ test('恢复旧群只改名一次，跳过关闭会话并保留手工标题和�
   assert.deepEqual(
     renamed,
     [
-      ['manual', '手动名称'],
       ['alias', '产品-组'],
       ['auto', '群聊'],
     ].map(([id, name]) => ['chat', 'rename', '--session', id, '--name', '企业微信-' + name + '-678abc']),
@@ -257,6 +256,7 @@ test('恢复旧群只改名一次，跳过关闭会话并保留手工标题和�
     named: '企业微信-群聊-678abc',
   });
   assert.equal(rooms.get(prefix + 'closed').title, old.title);
+  assert.equal(rooms.get(prefix + 'manual').title, '手动名称');
   assert.equal(rooms.get(prefix + 'manual').alias, '手动名称');
   assert.equal((await next.groups()).find((x) => x.value === 'alias').label, '企业微信-产品-组-678abc');
 });

@@ -58,7 +58,7 @@ export function route(bot, account, b) {
   return {
     key: hash(bot.id, account, b.chattype, target),
     target,
-    title: group ? groupTitle(name, target) : '企业微信-' + name + '-' + target.slice(0, 8),
+    title: group ? groupTitle(name, target) : '企业微信-私聊-' + (b.from.name ? name : target.slice(-8)),
   };
 }
 export class MissingChat extends Error {}
@@ -89,8 +89,8 @@ export async function ensureRoom(bot, r, call = cli, previousTitle) {
   if (!chat) throw Error('原会话不可用，请恢复会话');
   // Preserve names edited directly in Orca between plugin runs.
   if (previousTitle && chat.title && chat.title !== previousTitle && chat.title !== r.title) {
-    r.alias = legacyName(chat.title, r.target) || chat.title;
-    r.title = groupTitle(r.alias, r.target);
+    r.alias = chat.title;
+    r.title = chat.title;
   }
   if (chat.title === r.title) r.named = r.title;
   if (r.named !== r.title) {
