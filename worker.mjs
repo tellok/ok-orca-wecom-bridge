@@ -20605,7 +20605,7 @@ var require_websocket = __commonJS({
     var net = __require("net");
     var querystring = __require("querystring");
     var tls = __require("tls");
-    var { randomBytes, createHash: createHash3 } = __require("crypto");
+    var { randomBytes: randomBytes2, createHash: createHash4 } = __require("crypto");
     var { Duplex, Readable: Readable2 } = __require("stream");
     var { URL: URL2 } = __require("url");
     var PerMessageDeflate = require_permessage_deflate();
@@ -21159,7 +21159,7 @@ var require_websocket = __commonJS({
         }
       }
       const defaultPort = isSecure ? 443 : 80;
-      const key2 = randomBytes(16).toString("base64");
+      const key2 = randomBytes2(16).toString("base64");
       const request = isSecure ? https.request : http.request;
       const protocolSet = /* @__PURE__ */ new Set();
       let perMessageDeflate;
@@ -21312,7 +21312,7 @@ var require_websocket = __commonJS({
           abortHandshake(websocket, socket, "Invalid Upgrade header");
           return;
         }
-        const digest2 = createHash3("sha1").update(key2 + GUID).digest("base64");
+        const digest2 = createHash4("sha1").update(key2 + GUID).digest("base64");
         if (res.headers["sec-websocket-accept"] !== digest2) {
           abortHandshake(websocket, socket, "Invalid Sec-WebSocket-Accept header");
           return;
@@ -21697,7 +21697,7 @@ var require_websocket_server = __commonJS({
     var EventEmitter = __require("events");
     var http = __require("http");
     var { Duplex } = __require("stream");
-    var { createHash: createHash3 } = __require("crypto");
+    var { createHash: createHash4 } = __require("crypto");
     var extension = require_extension();
     var PerMessageDeflate = require_permessage_deflate();
     var subprotocol = require_subprotocol();
@@ -22011,7 +22011,7 @@ var require_websocket_server = __commonJS({
           );
         }
         if (this._state > RUNNING) return abortHandshake(socket, 503);
-        const digest2 = createHash3("sha1").update(key2 + GUID).digest("base64");
+        const digest2 = createHash4("sha1").update(key2 + GUID).digest("base64");
         const headers = [
           "HTTP/1.1 101 Switching Protocols",
           "Upgrade: websocket",
@@ -27962,15 +27962,134 @@ var require_lib = __commonJS({
   }
 });
 
+// src/names.mjs
+import { createHash, randomBytes } from "node:crypto";
+function directory(botId, secret, request = fetch) {
+  let token;
+  async function post2(path, body, authorization) {
+    const response = await request("https://qyapi.weixin.qq.com" + path, {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(6e3),
+      headers: {
+        "Content-Type": "application/json",
+        ...authorization && { Authorization: "Bearer " + authorization }
+      },
+      body: JSON.stringify(body)
+    });
+    if (!response.ok) throw Object.assign(Error("\u4F01\u5FAE\u8BF7\u6C42\u5931\u8D25"), { code: response.status });
+    const data = await response.json();
+    if (data.errcode) throw Object.assign(Error("\u4F01\u5FAE\u4E1A\u52A1\u9519\u8BEF"), { code: data.errcode });
+    return data;
+  }
+  return async () => {
+    if (!token) {
+      const time = Math.floor(Date.now() / 1e3);
+      const nonce = "cli_" + Date.now() + "_" + randomBytes(4).toString("hex");
+      const signature = createHash("sha256").update(secret + botId + time + nonce).digest("hex");
+      const auth = await post2("/cgi-bin/aibot/cli/get_cli_config", {
+        bot_id: botId,
+        time,
+        nonce,
+        signature,
+        bind_source: 1
+      });
+      if (typeof auth.token !== "string" || !auth.token) throw Error("\u6CA1\u6709\u6388\u6743");
+      token = auth.token;
+    }
+    try {
+      const data = await post2("/cli/message/aibot/sessions/list", {}, token);
+      const inner = JSON.parse(data.results_json);
+      if (inner.error?.code) throw Object.assign(Error("\u67E5\u8BE2\u5931\u8D25"), { code: inner.error.code });
+      const list = JSON.parse(inner.result).sessions;
+      if (!Array.isArray(list)) throw Error("\u65E0\u4F1A\u8BDD\u5217\u8868");
+      return list;
+    } catch (error) {
+      token = void 0;
+      throw error;
+    }
+  };
+}
+function nameSync({ lookup: lookup2, rooms, serial, load, save, alive, log, ensure, bot, valid }) {
+  let running, retryAt = 0, refreshAt = 0, again = false;
+  async function refresh() {
+    const now = Date.now();
+    const index = /* @__PURE__ */ new Map();
+    try {
+      const rows = await lookup2();
+      for (const row of rows) {
+        if (!["group", "single"].includes(row?.chat_type) || typeof row.chat_id !== "string" || typeof row.chat_name !== "string")
+          continue;
+        const name = row.chat_name.replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, " ").trim().slice(0, 100);
+        const key2 = row.chat_type + ":" + row.chat_id;
+        if (name) index.set(key2, index.has(key2) ? null : name);
+      }
+      refreshAt = now + 15 * 6e4;
+      log("info", "names.loaded", { rows: rows.length });
+    } catch (error) {
+      retryAt = now + 6e4;
+      log("warn", "names.lookup_failed", { code: error?.code });
+    }
+    const all = await rooms();
+    for (const { key: key2, id } of all) {
+      if (!alive()) return;
+      if (!id || all.filter((r) => r.id === id).length !== 1) continue;
+      await serial(key2, async () => {
+        const r = await load(key2);
+        if (!alive() || !r || r.key !== key2 || r.id !== id || r.rebuilding || !valid(r)) return;
+        const before = JSON.stringify(r);
+        const name = index.get((r.group ? "group:" : "single:") + r.target);
+        if (name) r.wecomName = name;
+        else log("debug", r.wecomName ? "names.cached" : "names.missing", { room: key2 });
+        const prior = r.named || r.title;
+        if (!r.alias && r.wecomName) r.title = "\u4F01\u4E1A\u5FAE\u4FE1-" + (r.group ? "\u7FA4\u804A-" : "\u79C1\u804A-") + r.wecomName;
+        else if (!r.alias && !r.group && r.title === "\u4F01\u4E1A\u5FAE\u4FE1-\u79C1\u804A-" + r.target.slice(0, 8))
+          r.title = "\u4F01\u4E1A\u5FAE\u4FE1-\u79C1\u804A-" + r.target.slice(-8);
+        const candidate = { ...r };
+        try {
+          await ensure(bot, candidate, void 0, prior);
+        } catch {
+          if (name && JSON.stringify({ ...r, title: prior }) !== before) await save({ ...r, title: prior });
+          log("warn", "names.unavailable", { room: key2 });
+          return;
+        }
+        if (!alive()) return;
+        if (JSON.stringify(candidate) !== before) await save(candidate);
+        log(
+          "info",
+          candidate.alias ? "names.manual" : candidate.title === prior ? "names.unchanged" : "names.updated",
+          { room: key2 }
+        );
+      }).catch(() => log("warn", "names.sync_failed", { room: key2 }));
+    }
+  }
+  return function sync(force = false) {
+    if (!lookup2 || !alive() || Date.now() < retryAt || !force && Date.now() < refreshAt) return;
+    if (running) {
+      again ||= force;
+      return running;
+    }
+    running = (async () => {
+      do {
+        again = false;
+        await refresh();
+      } while (again && alive() && Date.now() >= retryAt);
+    })().catch(() => log("warn", "names.sync_failed")).finally(() => {
+      running = void 0;
+    });
+    return running;
+  };
+}
+
 // src/session.mjs
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { readFile, readdir } from "node:fs/promises";
-import { createHash } from "node:crypto";
+import { createHash as createHash2 } from "node:crypto";
 var run = promisify(execFile);
-var hash = (...args) => createHash("sha256").update(JSON.stringify(args)).digest("hex");
+var hash = (...args) => createHash2("sha256").update(JSON.stringify(args)).digest("hex");
 async function cli(...args) {
   const { stdout } = await run(
     process.env.ORCA_CLI_COMMAND || "/Applications/Orca.app/Contents/Resources/bin/orca",
@@ -28018,7 +28137,7 @@ function route(bot, account, b) {
   return {
     key: hash(bot.id, account, b.chattype, target),
     target,
-    title: group ? groupTitle(name, target) : "\u4F01\u4E1A\u5FAE\u4FE1-" + name + "-" + target.slice(0, 8)
+    title: group ? groupTitle(name, target) : "\u4F01\u4E1A\u5FAE\u4FE1-\u79C1\u804A-" + (b.from.name ? name : target.slice(-8))
   };
 }
 var MissingChat = class extends Error {
@@ -28045,8 +28164,8 @@ async function ensureRoom(bot, r, call = cli, previousTitle) {
   const chat = chats.find((c) => c.id === r.id && !c.home && !c.closed);
   if (!chat) throw Error("\u539F\u4F1A\u8BDD\u4E0D\u53EF\u7528\uFF0C\u8BF7\u6062\u590D\u4F1A\u8BDD");
   if (previousTitle && chat.title && chat.title !== previousTitle && chat.title !== r.title) {
-    r.alias = legacyName(chat.title, r.target) || chat.title;
-    r.title = groupTitle(r.alias, r.target);
+    r.alias = chat.title;
+    r.title = chat.title;
   }
   if (chat.title === r.title) r.named = r.title;
   if (r.named !== r.title) {
@@ -28315,7 +28434,7 @@ function connectionHealth(log) {
 }
 
 // src/diagnostics.mjs
-import { createHash as createHash2 } from "node:crypto";
+import { createHash as createHash3 } from "node:crypto";
 
 // src/video.mjs
 var import_aibot_node_sdk2 = __toESM(require_index_cjs(), 1);
@@ -28567,7 +28686,7 @@ var stages = /* @__PURE__ */ new Set([
 ]);
 var levels = ["debug", "info", "warn", "error", "off"];
 var levelKey = "diagnosticLevel";
-var digest = (value) => createHash2("sha256").update(value).digest("hex").slice(0, 12);
+var digest = (value) => createHash3("sha256").update(value).digest("hex").slice(0, 12);
 async function diagnostics(orca) {
   let level = "info";
   function log(severity, event, fields = {}) {
@@ -28684,7 +28803,7 @@ function validLimit(n) {
 var missing = (e) => {
   if (e.code !== "ENOENT") throw e;
 };
-async function directory(path) {
+async function directory2(path) {
   const s = await lstat(path).catch(missing);
   if (!s) return null;
   if (!s.isDirectory() || await realpath(path) !== path) throw Error("\u4E0D\u5B89\u5168\u7684\u76EE\u5F55");
@@ -28692,7 +28811,7 @@ async function directory(path) {
 }
 async function inspect(root2, mediaKey) {
   const path = join3(root2, mediaKey);
-  const dir = await directory(path);
+  const dir = await directory2(path);
   if (!dir) return;
   const entry = { path, mediaKey, used: dir.mtimeMs, files: [], size: 0 };
   for (const [folder2, allowed] of [
@@ -28700,7 +28819,7 @@ async function inspect(root2, mediaKey) {
     [join3(path, "out"), output]
   ]) {
     if (folder2 !== path && !(await lstat(folder2).catch(missing))?.isDirectory()) continue;
-    if (!await directory(folder2)) continue;
+    if (!await directory2(folder2)) continue;
     for (const f of await readdir2(folder2, { withFileTypes: true })) {
       if (!f.isFile() || !allowed.test(f.name)) continue;
       const file = join3(folder2, f.name);
@@ -28715,7 +28834,7 @@ async function inspect(root2, mediaKey) {
 }
 async function evict(entry) {
   for (const { file, ino } of entry.files) {
-    if (!await directory(dirname2(file))) continue;
+    if (!await directory2(dirname2(file))) continue;
     const stat = await lstat(file).catch(missing);
     if (stat?.isFile() && stat.ino === ino && stat.nlink === 1) await unlink(file);
   }
@@ -28731,7 +28850,7 @@ async function mediaCache(root2, storage) {
   let limit = validLimit(saved) ? saved : 1024;
   const pinned = /* @__PURE__ */ new Set();
   await mkdir(root2, { recursive: true, mode: 448 });
-  await directory(root2);
+  await directory2(root2);
   let tail = Promise.resolve();
   function serial(fn) {
     const task = tail.then(fn);
@@ -28742,7 +28861,7 @@ async function mediaCache(root2, storage) {
   async function scan() {
     const entries = [];
     let bytes = 0, protectedBytes = 0;
-    await directory(root2);
+    await directory2(root2);
     for (const f of await readdir2(root2, { withFileTypes: true })) {
       if (!uuid.test(f.name) || !f.isDirectory()) continue;
       const row = await inspect(root2, f.name);
@@ -28778,7 +28897,7 @@ async function mediaCache(root2, storage) {
         for (const t of mediaKeys) {
           if (!uuid.test(t)) continue;
           const path = join3(root2, t);
-          if (await directory(path)) {
+          if (await directory2(path)) {
             const now = /* @__PURE__ */ new Date();
             await utimes(path, now, now);
           }
@@ -28789,7 +28908,7 @@ async function mediaCache(root2, storage) {
     },
     write(mediaKey, path, buffer) {
       return serial(async () => {
-        if (!uuid.test(mediaKey) || !pinned.has(mediaKey) || dirname2(path) !== join3(root2, mediaKey) || !input.test(path.slice(dirname2(path).length + 1)) || !await directory(dirname2(path)))
+        if (!uuid.test(mediaKey) || !pinned.has(mediaKey) || dirname2(path) !== join3(root2, mediaKey) || !input.test(path.slice(dirname2(path).length + 1)) || !await directory2(dirname2(path)))
           throw Error("\u65E0\u6548\u7F13\u5B58\u6587\u4EF6");
         await trim(buffer.length);
         await writeFile2(path, buffer, { mode: 384, flag: "wx" });
@@ -29344,6 +29463,7 @@ var post = (ws, target, content) => ws.sendMessage(target, { msgtype: "markdown"
 function bridge({
   bot,
   account,
+  lookup: lookup2,
   ws,
   storage,
   cache,
@@ -29399,6 +29519,18 @@ function bridge({
     }
     return list;
   }
+  const syncNames = nameSync({
+    lookup: lookup2,
+    rooms,
+    serial,
+    load: (key2) => storage.get(prefix + key2),
+    save,
+    alive,
+    log,
+    ensure,
+    bot,
+    valid: (r) => r.key === hash(bot.id, account, r.group ? "group" : "single", r.target)
+  });
   async function restore() {
     for (const r of await rooms()) {
       if (r.deliveryVersion !== 2) {
@@ -29436,7 +29568,7 @@ function bridge({
       throw Error("\u65E0\u6CD5\u786E\u8BA4\u539F\u4F1A\u8BDD\u5DF2\u5220\u9664");
     }
     log("info", "session.deleted_confirmed", trace);
-    const next = fresh({ key: key2, target, title, alias, group: true, rebuilding: true });
+    const next = fresh({ key: key2, target, title, alias, wecomName: old.wecomName, group: true, rebuilding: true });
     next.seen = seen;
     if (old.automation) next.automation = { flags: old.automation.flags, since: next.since };
     await save(next);
@@ -29482,9 +29614,9 @@ function bridge({
           throw Error("\u8BF7\u6838\u5B9E\u4E0A\u6B21\u521B\u5EFA\u4F1A\u8BDD\u7684\u7ED3\u679C");
         }
         const bound = r.id;
-        if (!r.alias && (b.chatname || b.chat_name)) r.title = info.title;
+        if (!r.wecomName && !r.alias && (b.chatname || b.chat_name)) r.title = info.title;
         try {
-          await ensure(bot, r);
+          await ensure(bot, r, void 0, bound && r.named);
         } catch (error) {
           if (!(error instanceof MissingChat) || !bound || bound !== r.id || !r.group || b.chattype !== "group" || r.target !== info.target || r.key !== key2)
             throw error;
@@ -29508,6 +29640,7 @@ function bridge({
         wait?.bind(r.id, "orca:" + operation);
         r.inputs = [...(r.inputs || []).slice(-999), "orca:" + operation];
         await save(r);
+        void syncNames(!bound);
         log("info", "agent.submitted", { ...trace, request: receipt.requestId, receipt: true, ms: Date.now() - start });
       } catch (e) {
         log("error", "input.failed." + stage, { ...trace, ms: Date.now() - start, code: e?.code });
@@ -29637,6 +29770,7 @@ function bridge({
     rename,
     receive,
     restore,
+    syncNames,
     poll,
     event: ({ sessionId }) => sessionId ? poll(sessionId) : Promise.resolve(),
     status: () => [...errors.values()]
@@ -29724,6 +29858,7 @@ async function activate(orca) {
     const router = bridge({
       bot,
       account: botId,
+      lookup: directory(botId, secret),
       ws,
       storage: orca.storage,
       cache,
@@ -29758,9 +29893,13 @@ async function activate(orca) {
       if (!current.conflict && ws.isConnected) router.poll().catch(() => log("warn", "poll.failed"));
     }, 3e3);
     current.policyTimer = setInterval(() => {
-      if (alive() && !current.conflict && ws.isConnected) void current.schedules.sync();
+      if (alive() && !current.conflict && ws.isConnected) {
+        void current.schedules.sync();
+        void router.syncNames();
+      }
     }, 6e4);
     ws.connect();
+    void router.syncNames();
   }
   async function bind(args) {
     await connect(args);

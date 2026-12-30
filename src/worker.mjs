@@ -1,3 +1,4 @@
+import { directory } from './names.mjs';
 import { synchronizer } from './schedules.mjs';
 import { connectionHealth } from './health.mjs';
 import { diagnostics } from './diagnostics.mjs';
@@ -93,6 +94,7 @@ export default async function activate(orca) {
     const router = bridge({
       bot,
       account: botId,
+      lookup: directory(botId, secret),
       ws,
       storage: orca.storage,
       cache,
@@ -128,9 +130,13 @@ export default async function activate(orca) {
       if (!current.conflict && ws.isConnected) router.poll().catch(() => log('warn', 'poll.failed'));
     }, 3000);
     current.policyTimer = setInterval(() => {
-      if (alive() && !current.conflict && ws.isConnected) void current.schedules.sync();
+      if (alive() && !current.conflict && ws.isConnected) {
+        void current.schedules.sync();
+        void router.syncNames();
+      }
     }, 60000);
     ws.connect();
+    void router.syncNames();
   }
   async function bind(args) {
     await connect(args);

@@ -1,3 +1,4 @@
+import { nameSync } from './names.mjs';
 import { waiting } from './waiting.mjs';
 import { deletedChat, journal } from './journal.mjs';
 import { MissingChat, launchRoom, hash, groupTitle, migratedRoom, ensureRoom, sendNow, route } from './session.mjs';
@@ -25,6 +26,7 @@ const post = (ws, target, content) => ws.sendMessage(target, { msgtype: 'markdow
 export function bridge({
   bot,
   account,
+  lookup,
   ws,
   storage,
   cache,
@@ -82,6 +84,18 @@ export function bridge({
     }
     return list;
   }
+  const syncNames = nameSync({
+    lookup,
+    rooms,
+    serial,
+    load: (key) => storage.get(prefix + key),
+    save,
+    alive,
+    log,
+    ensure,
+    bot,
+    valid: (r) => r.key === hash(bot.id, account, r.group ? 'group' : 'single', r.target),
+  });
   async function restore() {
     for (const r of await rooms()) {
       if (r.deliveryVersion !== 2) {
@@ -120,7 +134,7 @@ export function bridge({
     }
 
     log('info', 'session.deleted_confirmed', trace);
-    const next = fresh({ key, target, title, alias, group: true, rebuilding: true });
+    const next = fresh({ key, target, title, alias, wecomName: old.wecomName, group: true, rebuilding: true });
     next.seen = seen;
     if (old.automation) next.automation = { flags: old.automation.flags, since: next.since };
     await save(next);
@@ -171,9 +185,9 @@ export function bridge({
           throw Error('请核实上次创建会话的结果');
         }
         const bound = r.id;
-        if (!r.alias && (b.chatname || b.chat_name)) r.title = info.title;
+        if (!r.wecomName && !r.alias && (b.chatname || b.chat_name)) r.title = info.title;
         try {
-          await ensure(bot, r);
+          await ensure(bot, r, undefined, bound && r.named);
         } catch (error) {
           if (
             !(error instanceof MissingChat) ||
@@ -213,6 +227,7 @@ export function bridge({
         wait?.bind(r.id, 'orca:' + operation);
         r.inputs = [...(r.inputs || []).slice(-999), 'orca:' + operation];
         await save(r);
+        void syncNames(!bound);
         log('info', 'agent.submitted', { ...trace, request: receipt.requestId, receipt: true, ms: Date.now() - start });
       } catch (e) {
         log('error', 'input.failed.' + stage, { ...trace, ms: Date.now() - start, code: e?.code });
@@ -358,6 +373,7 @@ export function bridge({
     rename,
     receive,
     restore,
+    syncNames,
     poll,
     event: ({ sessionId }) => (sessionId ? poll(sessionId) : Promise.resolve()),
     status: () => [...errors.values()],
