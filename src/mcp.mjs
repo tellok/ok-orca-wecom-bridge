@@ -1,4 +1,4 @@
-import { deliveryRule } from './policy.mjs';
+import { deliveryRule, questionRule } from './policy.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
@@ -34,7 +34,7 @@ for (const [kind, title] of Object.entries({
     'wecom_send_' + kind,
     {
       title,
-      description: title + '到当前会话唯一绑定的企微群或私聊。' + deliveryRule,
+      description: title + '到当前会话唯一绑定的企微群或私聊。' + deliveryRule + (kind === 'text' ? questionRule : ''),
       inputSchema: schema,
       outputSchema: {
         acceptedAt: z.number().int().describe('本机受理时间，非送达确认'),
