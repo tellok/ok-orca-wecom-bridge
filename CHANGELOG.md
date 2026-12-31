@@ -1,5 +1,11 @@
 # ok-orca-wecom-bridge
 
+## 3.2.1
+
+### Patch Changes
+
+- 4446210: 企微发起的业务确认引导主代理在原私聊或群聊询问原发件人，收到明确答复后继续处理。
+
 ## 3.2.0
 
 ### Minor Changes
