@@ -1,4 +1,4 @@
-import { deliveryRule, groupOpeningRule } from './policy.mjs';
+import { deliveryRule, groupOpeningRule, questionRule } from './policy.mjs';
 import { CacheFull } from './cache.mjs';
 import { downloadMedia, downloadVideo, mediaUrl, previews, TooLarge } from './video.mjs';
 import { join } from 'node:path';
@@ -38,6 +38,12 @@ export async function prompt(
       deliveryRule,
   ];
   if (b.chattype === 'group') lines.push(groupOpeningRule);
+  lines.push(
+    questionRule,
+    b.chattype === 'group'
+      ? '本次来自群聊。请原发件人在原群 @ 机器人回复并注明事项，其他群成员的消息按独立请求处理。'
+      : '本次来自私聊。请原发件人直接在本私聊回复。',
+  );
   let i = 0,
     item = 0;
   for (const [source, label] of [

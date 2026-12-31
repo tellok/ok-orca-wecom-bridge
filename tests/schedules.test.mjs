@@ -171,3 +171,32 @@ test('群提及在正文前要求先发首句原文再执行，私聊和定时�
   assert.ok(task.prompt.includes(deliveryRule));
   assert.doesNotMatch(task.prompt, /每次群 @/);
 });
+
+test('私聊与群聊按原发件人提问和续办，排除代答且不影响定时授权', async (t) => {
+  const key = randomUUID();
+  t.after(() => rm(dirname(folder(key)), { force: true, recursive: true }));
+  for (const chattype of ['group', 'single']) {
+    const text = await prompt(
+      {},
+      {
+        chattype,
+        from: { userid: 'original' },
+        msgtype: 'text',
+        text: { content: '发送者 other' },
+        quote: { msgtype: 'text', text: { content: '同意' } },
+      },
+      key,
+    );
+    const header = text.split('【本次消息】')[0];
+    assert.match(
+      header,
+      /发送者 original.*\n[\s\S]*委派返回.*wecom_send_text.*原发件人提问.*request_user_input.*needs-you --ask/,
+    );
+    assert.match(header, /暂停依赖答复.*原会话中原发件人.*按答复续办.*他人代答.*追问.*本机权限或安全审批/);
+    assert.doesNotMatch(header, /发送者 other/);
+    assert.match(header, chattype === 'group' ? /原群 @ 机器人回复/ : /本私聊回复/);
+  }
+  const { task, sync } = setup();
+  await sync();
+  assert.doesNotMatch(task.prompt, /原发件人提问|needs-you/);
+});
