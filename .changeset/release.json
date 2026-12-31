@@ -1,9 +1,9 @@
 {
-  "source": "e4e3b89890788c47dcf0c44e75fa2f61afcc529e",
+  "source": "4446210f44d91e430097b08577ea962f5b48dd3b",
   "name": "ok-orca-wecom-bridge",
-  "oldVersion": "3.1.0",
-  "newVersion": "3.2.0",
+  "oldVersion": "3.2.0",
+  "newVersion": "3.2.1",
   "changesets": [
-    "sync-session-names"
+    "route-wecom-questions"
   ]
 }
